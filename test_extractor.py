@@ -101,9 +101,10 @@ def test_extract_text_rejects_pdf_without_text(tmp_path):
         extractor.extract_text(pdf)
 
 
-def test_load_example_reads_pdf_and_yaml(tmp_path):
+@pytest.mark.parametrize("suffix", [".yaml", ".yml", ".txt"])
+def test_load_example_reads_pdf_and_yaml(tmp_path, suffix):
     pdf = make_pdf(tmp_path / "ex.pdf", ["example text"])
-    yml = tmp_path / "ex.yaml"
+    yml = tmp_path / f"ex{suffix}"
     yml.write_text("Ulimit:\n  name: Ulimit\n  requirements:\n  - ' Set it. '\n",
                    encoding="utf-8")
 
