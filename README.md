@@ -230,7 +230,7 @@ The last argument in gives the file path you want the CSV to output to.
 
 # Task-4: Repository Organization
 
-For each task we had a separate test file and when do the [github actions](https://github.com/JPedroPV/RequirementsAnalyzerCOMP6700/actions) the test cases are checked under ``/build/Test_with_pytest. ``
+For each task we had a separate test file and when we do the [github actions](https://github.com/JPedroPV/RequirementsAnalyzerCOMP6700/actions) the test cases are checked under ``/build/Test_with_pytest. ``
 
 ## Binary
 
