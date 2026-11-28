@@ -362,6 +362,52 @@ def test_resolve_hf_token(monkeypatch, arg, env, login, expected):
     assert extractor.os.environ["HF_TOKEN"] == expected  # for the worker threads
 
 
+@pytest.mark.parametrize("backend", ["hf", "local"])
+def test_choose_backend_keeps_explicit_choice(monkeypatch, backend):
+    monkeypatch.setattr(extractor, "find_hf_token",
+                        lambda token=None: pytest.fail("no token lookup needed"))
+
+    assert extractor.choose_backend(backend) == backend
+
+
+def test_choose_backend_auto_uses_hf_when_a_token_is_found(monkeypatch):
+    monkeypatch.setattr(extractor, "find_hf_token", lambda token=None: "hf_found")
+
+    assert extractor.choose_backend("auto") == "hf"
+
+
+def test_choose_backend_auto_falls_back_to_local_without_a_token(monkeypatch):
+    monkeypatch.setattr(extractor, "find_hf_token", lambda token=None: "")
+    monkeypatch.setattr(extractor, "llama_cpp_installed", lambda: True)
+    monkeypatch.setattr(sys, "stdin", FakeStdin(tty=True))  # must not prompt for a token
+
+    assert extractor.choose_backend("auto") == "local"
+
+
+def test_choose_backend_auto_exits_with_neither_token_nor_llama_cpp(monkeypatch):
+    monkeypatch.setattr(extractor, "find_hf_token", lambda token=None: "")
+    monkeypatch.setattr(extractor, "llama_cpp_installed", lambda: False)
+
+    with pytest.raises(SystemExit, match="hf auth login"):
+        extractor.choose_backend("auto")
+
+
+def test_main_auto_backend_loads_the_chosen_backend(monkeypatch, tmp_path):
+    pdf = make_pdf(tmp_path / "doc.pdf", ["text"])
+    monkeypatch.setattr(extractor, "find_hf_token", lambda token=None: "")
+    monkeypatch.setattr(extractor, "llama_cpp_installed", lambda: True)
+    seen = {}
+
+    def fake_load_tokenizer(backend, model, token=None):
+        seen["backend"] = backend
+        raise SystemExit("stop after choosing the backend")
+    monkeypatch.setattr(extractor, "load_tokenizer", fake_load_tokenizer)
+
+    with pytest.raises(SystemExit):
+        extractor.main(pdf)  # default backend: auto
+    assert seen["backend"] == "local"
+
+
 def test_cached_login_token_reads_hf_login(monkeypatch):
     import huggingface_hub
 

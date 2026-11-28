@@ -75,17 +75,19 @@ Insecure Registries:
   - The Docker daemon must not be configured to use insecure registries.
 ```
 
-The model can run in two ways (the "backend"):
+The model can run in two ways (the "backend"), chosen with `--backend`:
 
-| Backend          | What runs the model                                                                                                                                                                                   | Needs                                                                                                                                                                                                                                       |
-| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `hf` (default) | The [Hugging Face Inference API](https://huggingface.co/docs/inference-providers), with the original `google/gemma-3-1b-it`                                                                          | A Hugging Face API token (in the `HF_TOKEN` environment variable, or typed in when asked), from an account that has accepted the Gemma license on the [model page](https://huggingface.co/google/gemma-3-1b-it). No GPU or model download. |
-| `local`        | [llama.cpp](https://github.com/abetlen/llama-cpp-python) on your machine, using the GGUF build of the model ([`unsloth/gemma-3-1b-it-GGUF`](https://huggingface.co/unsloth/gemma-3-1b-it-GGUF), BF16) | `llama-cpp-python`. The model (~2 GB) downloads on the first run. A GPU is recommended.                                                                                                                                                   |
+| Backend             | What runs the model                                                                                                                                                                                   | Needs                                                                                                                                                                                                             |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `hf`              | The [Hugging Face Inference API](https://huggingface.co/docs/inference-providers), with the original `google/gemma-3-1b-it`                                                                          | A Hugging Face API token (see [Hugging Face token](#hugging-face-token)), from an account that has accepted the Gemma license on the [model page](https://huggingface.co/google/gemma-3-1b-it). No GPU or model download. |
+| `local`           | [llama.cpp](https://github.com/abetlen/llama-cpp-python) on your machine, using the GGUF build of the model ([`unsloth/gemma-3-1b-it-GGUF`](https://huggingface.co/unsloth/gemma-3-1b-it-GGUF), BF16) | `llama-cpp-python`. The model (~2 GB) downloads on the first run. A GPU is recommended.                                                                                                                         |
+
+The default, `--backend auto`, uses `hf` when a Hugging Face token can be found and `local` otherwise, so a missing token doesn't stop the run. If neither a token nor `llama-cpp-python` is available, it stops and explains both options. Run `python extractor.py --help` for every option.
 
 ## Usage
 
 ```Shell
-python extractor.py [PDF_1 [PDF_2]] [--prompt TYPE] [--backend hf|local] [--save] [--max-chunks N]
+python extractor.py [PDF_1 [PDF_2]] [--prompt TYPE] [--backend auto|hf|local] [--save] [--max-chunks N]
 ```
 
 Give one PDF, or two (for example two versions of a document to compare in Task 2):
@@ -143,7 +145,7 @@ python extractor.py Documents/docker-cis-v0.pdf --prompt chain-of-thought
 
 ### Hugging Face token
 
-Every run uses the Hugging Face backend unless told otherwise, so it needs a Hugging Face API token. Create one at [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens) (read access is enough) on an account that has accepted the Gemma license on the [model page](https://huggingface.co/google/gemma-3-1b-it). The easiest way is to log in once on your machine with the `hf` command that comes with `huggingface-hub`; the extractor then uses that account automatically:
+The Hugging Face backend needs a Hugging Face API token; with the default `--backend auto`, having one is what selects it. Create one at [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens) (read access is enough) on an account that has accepted the Gemma license on the [model page](https://huggingface.co/google/gemma-3-1b-it). The easiest way is to log in once on your machine with the `hf` command that comes with `huggingface-hub`; the extractor then uses that account automatically:
 
 ```Shell
 hf auth login                 # paste your token when asked; saved for later runs
@@ -155,13 +157,13 @@ The token is taken from the first of these that is given:
 1. the `--hf-token` option: `python extractor.py Documents/docker-cis-v0.pdf --hf-token hf_...`
 2. the `HF_TOKEN` environment variable: `export HF_TOKEN=hf_...`
 3. the account logged in with `hf auth login`
-4. a prompt in the terminal, if none of the above is set (the input is hidden)
+4. with `--backend hf` only: a prompt in the terminal, if none of the above is set (the input is hidden). With `--backend auto` the local backend is used instead.
 
 A token typed on the command line is saved in your shell history, so logging in (or options 2 and 4) is safer on shared machines. Use `--hf-model` to try a different model from the Hub.
 
 ### Local backend
 
-To run the model on your own machine instead (needs `llama-cpp-python`; no token, but a ~2 GB download on the first run and a GPU is recommended), add `--backend local` to any of the runs above:
+To run the model on your own machine (needs `llama-cpp-python`; no token, but a ~2 GB download on the first run and a GPU is recommended), add `--backend local` to any of the runs above. `--backend auto` also does this when no Hugging Face token is found:
 
 ```Shell
 python extractor.py Documents/docker-cis-v0.pdf --backend local --prompt chain-of-thought
@@ -258,13 +260,17 @@ For each task we had a separate test file and when do the [github actions](https
 The binary that can be used to run the entire project is called by:
 
 ```Shell
-./run_everything <input_file_1.pdf> <input_file_2.pdf> [--hf-token TOKEN]
+./run_everything <input_file_1.pdf> <input_file_2.pdf> [--backend auto|hf|local] [--hf-token TOKEN]
 ```
 
 For example:
 
 ```Shell
-./run_everything Documents/docker-cis-v0.pdf Documents/docker-cis-v1.pdf --hf-token hf_...
+./run_everything Documents/docker-cis-v0.pdf Documents/docker-cis-v1.pdf
+./run_everything Documents/docker-cis-v0.pdf Documents/docker-cis-v1.pdf --backend hf --hf-token hf_...
+./run_everything Documents/docker-cis-v0.pdf Documents/docker-cis-v1.pdf --backend local
 ```
 
-Task 1 uses the Hugging Face API, so it needs a Hugging Face API token (see [Hugging Face token](#hugging-face-token)). If you are logged in with `hf auth login`, no token option is needed. Otherwise pass `--hf-token`, set `HF_TOKEN`, or paste the token when asked.
+`./run_everything --help` lists the options and the files each task writes.
+
+`--backend` picks how Task 1 runs the model (see [Backends](#task-1-extractor)): by default the Hugging Face API if a token is found (logged in with `hf auth login`, `--hf-token`, or `HF_TOKEN`), otherwise the local model.
