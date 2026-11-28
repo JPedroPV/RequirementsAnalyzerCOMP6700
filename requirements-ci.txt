@@ -1,9 +1,0 @@
-# Lightweight dependencies for the Extractor GitHub Actions workflow (.github/workflows/extractor.yml).
-# The full requirements.txt pulls in torch and llama-cpp-python (compiled from source), which
-# it doesn't need: extractor.py only imports llama_cpp for its local backend.
-pytest
-PyYAML
-PyMuPDF
-langchain-text-splitters
-huggingface-hub
-tokenizers
