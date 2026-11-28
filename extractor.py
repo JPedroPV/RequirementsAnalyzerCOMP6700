@@ -18,12 +18,13 @@ Setup:
 
 Usage:
     Fill in the CONFIG section below, then run:
-    python extractor.py                                  # uses PDF_PATH / PROMPT_TYPE
-    python extractor.py --prompt one-shot --save         # also write files to OUTPUT_DIR
-    python extractor.py --prompt chain-of-thought --pdf Documents/docker-cis-v1.pdf
-    python extractor.py --prompt one-shot --example-pdf ex.pdf --example-yaml ex.yaml
-    HF_TOKEN=hf_... python extractor.py --backend hf --prompt zero-shot
-    python extractor.py --backend hf --max-chunks 1      # quick check: first chunk only
+    python extractor.py Documents/docker-cis-v1.pdf     # PDF to extract from
+    python extractor.py                                  # no PDF given: uses PDF_PATH
+    python extractor.py my.pdf --prompt one-shot --save  # also write files to OUTPUT_DIR
+    python extractor.py my.pdf --prompt chain-of-thought
+    python extractor.py my.pdf --prompt one-shot --example-pdf ex.pdf --example-yaml ex.yaml
+    HF_TOKEN=hf_... python extractor.py my.pdf --backend hf
+    python extractor.py my.pdf --backend hf --max-chunks 1   # quick check: first chunk only
 
 One-shot example (--example-pdf + --example-yaml; otherwise a built-in example is used):
     The PDF is the example input: keep it short (a page or two). Its text has to fit in the
@@ -440,7 +441,9 @@ def merge(results):
 
 def parse_args():
     p = argparse.ArgumentParser(description="Extract key data elements from a PDF with Gemma 3.")
-    p.add_argument("--pdf", type=Path, default=PDF_PATH, help=f"input PDF (default: {PDF_PATH})")
+    p.add_argument("pdf", nargs="?", type=Path, help=f"input PDF (default: {PDF_PATH})")
+    p.add_argument("--pdf", dest="pdf_flag", type=Path, metavar="PDF",
+                   help="same as the positional PDF argument (kept for older commands)")
     p.add_argument("--prompt", choices=PROMPT_BUILDERS, default=PROMPT_TYPE,
                    help=f"prompting strategy (default: {PROMPT_TYPE})")
     p.add_argument("--example-pdf", type=Path,
@@ -460,6 +463,9 @@ def parse_args():
     p.add_argument("--hf-model", default=HF_MODEL,
                    help=f"Hub model id for --backend hf (default: {HF_MODEL})")
     args = p.parse_args()
+    if args.pdf and args.pdf_flag:
+        p.error("give the PDF either as an argument or with --pdf, not both")
+    args.pdf = args.pdf or args.pdf_flag or PDF_PATH
     if bool(args.example_pdf) != bool(args.example_yaml):
         p.error("--example-pdf and --example-yaml must be given together")
     if args.max_chunks is not None and args.max_chunks < 1:
@@ -498,7 +504,10 @@ def load_tokenizer(backend, hf_model=HF_MODEL):
 
 def main():
     args = parse_args()
-    pdf_path, prompt_type, backend = args.pdf, args.prompt, args.backend
+    pdf_path, prompt_type, backend = args.pdf.expanduser(), args.prompt, args.backend
+    # Check before downloading the model/tokenizer, which can take a while.
+    if not pdf_path.is_file() or pdf_path.suffix.lower() != ".pdf":
+        sys.exit(f"Error: PDF not found or not a .pdf file: {pdf_path}")
     model_ref, llm_name, n_tokens = load_tokenizer(backend, args.hf_model)
 
     # One-shot with an example PDF: chunk the example the same way as the document and

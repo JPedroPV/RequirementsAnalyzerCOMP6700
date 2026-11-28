@@ -304,6 +304,35 @@ def test_parse_args_hf_backend(monkeypatch):
     assert args.save is False
 
 
+@pytest.mark.parametrize("argv, expected", [
+    (["my.pdf"], "my.pdf"),                          # positional
+    (["--pdf", "my.pdf"], "my.pdf"),                 # old flag still works
+    ([], str(extractor.PDF_PATH)),                   # neither: config default
+])
+def test_parse_args_pdf(monkeypatch, argv, expected):
+    monkeypatch.setattr(sys, "argv", ["extractor.py", *argv])
+
+    assert str(extractor.parse_args().pdf) == expected
+
+
+def test_parse_args_rejects_pdf_given_twice(monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["extractor.py", "a.pdf", "--pdf", "b.pdf"])
+
+    with pytest.raises(SystemExit):
+        extractor.parse_args()
+
+
+@pytest.mark.parametrize("name", ["missing.pdf", "notes.txt"])
+def test_main_rejects_bad_pdf_before_loading_model(monkeypatch, tmp_path, name):
+    (tmp_path / "notes.txt").write_text("not a pdf", encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["extractor.py", str(tmp_path / name)])
+    monkeypatch.setattr(extractor, "load_tokenizer",
+                        lambda *a: pytest.fail("model loaded before the PDF was checked"))
+
+    with pytest.raises(SystemExit, match="PDF not found"):
+        extractor.main()
+
+
 def test_parse_args_rejects_zero_max_chunks(monkeypatch):
     monkeypatch.setattr(sys, "argv", ["extractor.py", "--max-chunks", "0"])
 
@@ -331,7 +360,7 @@ def test_main_hf_max_chunks_processes_only_first_chunk(monkeypatch, tmp_path, ca
     monkeypatch.setattr(extractor, "OUTPUT_DIR", out_dir)
     for name in ("_llm", "_prompt_type", "_backend"):  # restore what fake_init_worker sets
         monkeypatch.setattr(extractor, name, getattr(extractor, name))
-    monkeypatch.setattr(sys, "argv", ["extractor.py", "--backend", "hf", "--pdf", str(pdf),
+    monkeypatch.setattr(sys, "argv", ["extractor.py", str(pdf), "--backend", "hf",
                                       "--max-chunks", "1", *(["--save"] if save else [])])
 
     extractor.main()
