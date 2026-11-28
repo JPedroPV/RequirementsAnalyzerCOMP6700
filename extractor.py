@@ -8,9 +8,8 @@ Backends (--backend):
     hf     The same model (google/gemma-3-1b-it) through the Hugging Face Inference API, so
            no GPU or model download is needed. Requires a Hugging Face API token in the
            HF_TOKEN environment variable, from an account that has accepted the Gemma
-           license on https://huggingface.co/google/gemma-3-1b-it. On GitHub Actions, add
-           the token as a repository secret named HF_TOKEN and run the
-           "Extractor (Hugging Face)" workflow.
+           license on https://huggingface.co/google/gemma-3-1b-it. On GitHub Actions, run
+           the "Extractor" workflow by hand; it asks for the token when you start it.
 
 Setup:
     pip install pymupdf langchain-text-splitters huggingface-hub tokenizers
@@ -482,7 +481,8 @@ def load_tokenizer(backend, hf_model=HF_MODEL):
         token = os.environ.get("HF_TOKEN")
         if not token:
             sys.exit("Error: --backend hf needs a Hugging Face API token in the HF_TOKEN "
-                     "environment variable (on GitHub Actions: a repository secret named HF_TOKEN).")
+                     "environment variable (on GitHub Actions: enter it when starting the Extractor "
+                     "workflow).")
         from huggingface_hub import hf_hub_download
         from tokenizers import Tokenizer
         try:
