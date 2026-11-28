@@ -73,10 +73,10 @@ Insecure Registries:
 
 The model can run in two ways (the "backend"):
 
-| Backend | What runs the model | Needs |
-| ------- | ------------------- | ----- |
-| `local` (default) | [llama.cpp](https://github.com/abetlen/llama-cpp-python) on your machine, using the GGUF build of the model ([`unsloth/gemma-3-1b-it-GGUF`](https://huggingface.co/unsloth/gemma-3-1b-it-GGUF), BF16) | `llama-cpp-python`. The model (~2 GB) downloads on the first run. A GPU is recommended. |
-| `hf` | The [Hugging Face Inference API](https://huggingface.co/docs/inference-providers), with the original `google/gemma-3-1b-it` | A Hugging Face API token in the `HF_TOKEN` environment variable, from an account that has accepted the Gemma license on the [model page](https://huggingface.co/google/gemma-3-1b-it). No GPU or model download. |
+| Backend             | What runs the model                                                                                                                                                                                   | Needs                                                                                                                                                                                                             |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `local` (default) | [llama.cpp](https://github.com/abetlen/llama-cpp-python) on your machine, using the GGUF build of the model ([`unsloth/gemma-3-1b-it-GGUF`](https://huggingface.co/unsloth/gemma-3-1b-it-GGUF), BF16) | `llama-cpp-python`. The model (~2 GB) downloads on the first run. A GPU is recommended.                                                                                                                         |
+| `hf`              | The [Hugging Face Inference API](https://huggingface.co/docs/inference-providers), with the original `google/gemma-3-1b-it`                                                                          | A Hugging Face API token in the `HF_TOKEN` environment variable, from an account that has accepted the Gemma license on the [model page](https://huggingface.co/google/gemma-3-1b-it). No GPU or model download. |
 
 ## Usage
 
@@ -193,7 +193,25 @@ If you wish to set the args and run this task on a lot of inputs you can preset,
 
 # Task-3: Executor
 
-lolololol good luck
+## Usage
+
+```Shell
+python executor.py <file_name_diff.txt> <file_req_diff.txt> <output.csv>
+```
+
+## Description
+
+This function takes in the differences files generated from task 2 Comparator and generates a rule set from Hadolint based on the differences which is used to filter Dockerfiles ran on Hadolint, after which a CSV file of the data is generated.
+
+It starts by taking in two of the differences files generated from task 2, one for name differences and another for requirements, the function ``read_txt()`` will then take a difference file and transform it into a dictionary for easier parsing. 
+
+The next function ``find_diff()``will filter for keywords between the two files based on the rules in Hadolint, the rules were manually derived by looking at the rules on Github and looking for descriptions related to Dockerfiles, after which a file of the rules are generated. 
+
+The next function ``exec_hadolint()``will take the Dockerfiles and run Hadolint on them, for our implementation we decide to run through all of the files and filter at the end based on the rules and to save time on having to run through the ~400,000 Dockerfiles we save the dataframe (into hadolint_results.parquet) after running through all of them, since the data itself never changes, just what we filter from it.
+
+The last function ``generate_CSV()``generates a CSV from the data generated from the last function and filters it for the FilePath, Severity, RuleID, and Count.
+
+The last argument in gives the file path you want the CSV to output to.
 
 # Task-4: Repository Organization
 

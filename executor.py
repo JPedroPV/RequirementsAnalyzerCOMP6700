@@ -228,6 +228,6 @@ def main(file_1, file_2, output_file):
 
 if __name__ == "__main__":
     if len(sys.argv) != 4:
-        sys.exit("Usage: comparator.py <file_name_diff.txt> <file_req_diff.txt> <output.csv>")
+        sys.exit("Usage: executor.py <file_name_diff.txt> <file_req_diff.txt> <output.csv>")
     FILE_1, FILE_2, OUTPUT_FILE = sys.argv[1:4]
     main(FILE_1, FILE_2, OUTPUT_FILE)
