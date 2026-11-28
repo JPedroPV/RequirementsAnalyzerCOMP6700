@@ -33,8 +33,7 @@ def run(monkeypatch, *argv):
 def test_runs_all_three_tasks_in_order(monkeypatch, fake_tasks):
     run(monkeypatch, "v0.pdf", "v1.pdf", "--hf-token", "hf_abc")
 
-    assert fake_tasks["extractor"] == (
-        "v0.pdf", "v1.pdf", {"save": True, "backend": "auto", "hf_token": "hf_abc"})
+    assert fake_tasks["extractor"] == ("v0.pdf", "v1.pdf", {"save": True, "hf_token": "hf_abc"})
     assert fake_tasks["comparator"] == (
         Path("out/v0.yaml"), Path("out/v1.yaml"),
         "Comparator_Outputs/v0_v1_name_diff.txt",
@@ -50,19 +49,12 @@ def test_runs_all_three_tasks_in_order(monkeypatch, fake_tasks):
 def test_token_is_optional(monkeypatch, fake_tasks):
     run(monkeypatch, "v0.pdf", "v1.pdf")
 
-    assert fake_tasks["extractor"][2]["hf_token"] is None  # extractor falls back to HF_TOKEN
+    assert fake_tasks["extractor"][2]["hf_token"] is None  # extractor looks elsewhere
 
 
-@pytest.mark.parametrize("backend", ["auto", "hf", "local"])
-def test_backend_is_passed_to_the_extractor(monkeypatch, fake_tasks, backend):
-    run(monkeypatch, "v0.pdf", "v1.pdf", "--backend", backend)
-
-    assert fake_tasks["extractor"][2]["backend"] == backend
-
-
-def test_rejects_unknown_backend(monkeypatch, fake_tasks):
-    with pytest.raises(SystemExit):
-        run(monkeypatch, "v0.pdf", "v1.pdf", "--backend", "gpu")
+def test_has_no_backend_option(monkeypatch, fake_tasks):
+    with pytest.raises(SystemExit):  # the model always runs locally now
+        run(monkeypatch, "v0.pdf", "v1.pdf", "--backend", "hf")
     assert "extractor" not in fake_tasks
 
 

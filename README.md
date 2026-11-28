@@ -64,7 +64,7 @@ conda deactivate
 
 # Task-1: Extractor
 
-*The LLM we are using for Task 1 is: [Gemma 3 1B, instruction-tuned (`google/gemma-3-1b-it`)](https://huggingface.co/google/gemma-3-1b-it)*
+*The LLM we are using for Task 1 is: [Gemma 3 1B, instruction-tuned, quantization-aware-trained 4-bit GGUF (`google/gemma-3-1b-it-qat-q4_0-gguf`)](https://huggingface.co/google/gemma-3-1b-it-qat-q4_0-gguf)*
 
 `extractor.py` reads a PDF, splits it into chunks, asks Gemma 3 1B for the key data elements (KDEs) and their requirements in each chunk, and merges the answers into one nested dictionary:
 
@@ -75,22 +75,38 @@ Insecure Registries:
   - The Docker daemon must not be configured to use insecure registries.
 ```
 
-The model can run in two ways (the "backend"), chosen with `--backend`:
+The model runs on your own machine with [llama.cpp](https://github.com/abetlen/llama-cpp-python) (`llama-cpp-python`, in `requirements.txt`). It is Google's official 4-bit build of Gemma 3 1B (`gemma-3-1b-it-q4_0.gguf`, about 1 GB), downloaded from Hugging Face on the first run and reused from the Hugging Face cache after that. A GPU (or Apple Silicon) makes it much faster, but it also runs on a CPU.
 
-| Backend             | What runs the model                                                                                                                                                                                   | Needs                                                                                                                                                                                                             |
-| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `hf`              | The [Hugging Face Inference API](https://huggingface.co/docs/inference-providers), with the original `google/gemma-3-1b-it`                                                                          | A Hugging Face API token (see [Hugging Face token](#hugging-face-token)), from an account that has accepted the Gemma license on the [model page](https://huggingface.co/google/gemma-3-1b-it). No GPU or model download. |
-| `local`           | [llama.cpp](https://github.com/abetlen/llama-cpp-python) on your machine, using the GGUF build of the model ([`unsloth/gemma-3-1b-it-GGUF`](https://huggingface.co/unsloth/gemma-3-1b-it-GGUF), BF16) | `llama-cpp-python`. The model (~2 GB) downloads on the first run. A GPU is recommended.                                                                                                                         |
+## Hugging Face account
 
-The default, `--backend auto`, uses `hf` when a Hugging Face token can be found and `local` otherwise, so a missing token doesn't stop the run. If neither a token nor `llama-cpp-python` is available, it stops and explains both options. Run `python extractor.py --help` for every option.
+The model's Hugging Face repository is gated, so downloading it needs a Hugging Face account and an API token:
+
+1. Create an account at [huggingface.co](https://huggingface.co/join).
+2. Open the [model page](https://huggingface.co/google/gemma-3-1b-it-qat-q4_0-gguf) and accept the Gemma license.
+3. Create a token at [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens) (read access is enough).
+4. Log in once on your machine with the `hf` command that comes with `huggingface-hub`; the extractor then uses that account automatically:
+
+```Shell
+hf auth login                 # paste your token when asked; saved for later runs
+python extractor.py Documents/docker-cis-v0.pdf
+```
+
+The token is taken from the first of these that is given:
+
+1. the `--hf-token` option: `python extractor.py Documents/docker-cis-v0.pdf --hf-token hf_...`
+2. the `HF_TOKEN` environment variable: `export HF_TOKEN=hf_...`
+3. the account logged in with `hf auth login`
+4. a prompt in the terminal, if none of the above is set (the input is hidden)
+
+Without a token the run stops with an error explaining these options. A token typed on the command line is saved in your shell history, so logging in (or options 2 and 4) is safer on shared machines.
 
 ## Usage
 
 ```Shell
-python extractor.py [PDF_1 [PDF_2]] [--prompt TYPE] [--backend auto|hf|local] [--save] [--max-chunks N]
+python extractor.py [PDF_1 [PDF_2]] [--prompt TYPE] [--hf-token TOKEN] [--save] [--max-chunks N]
 ```
 
-Give one PDF, or two (for example two versions of a document to compare in Task 2):
+Run `python extractor.py --help` for every option. Give one PDF, or two (for example two versions of a document to compare in Task 2):
 
 ```Shell
 python extractor.py Documents/docker-cis-v0.pdf Documents/docker-cis-v1.pdf --save
@@ -100,7 +116,7 @@ If no PDF is given, `PDF_PATH` from the CONFIG section at the top of `extractor.
 
 ### From Python
 
-`extractor.main(input_file_1, input_file_2)` takes the same options as keyword arguments (`prompt_type`, `backend`, `save`, `max_chunks`, `example_pdf`, `example_yaml`, `hf_model`) and returns one result per input file, with `.pdf`, `.kdes` (the extracted dictionary) and `.yaml_path` (the saved YAML, or `None` without `save=True`):
+`extractor.main(input_file_1, input_file_2)` takes the same options as keyword arguments (`prompt_type`, `save`, `max_chunks`, `example_pdf`, `example_yaml`, `hf_token`) and returns one result per input file, with `.pdf`, `.kdes` (the extracted dictionary) and `.yaml_path` (the saved YAML, or `None` without `save=True`):
 
 ```python
 import extractor, comparator
@@ -143,32 +159,6 @@ The model writes brief step-by-step reasoning before its answer (find each recom
 python extractor.py Documents/docker-cis-v0.pdf --prompt chain-of-thought
 ```
 
-### Hugging Face token
-
-The Hugging Face backend needs a Hugging Face API token; with the default `--backend auto`, having one is what selects it. Create one at [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens) (read access is enough) on an account that has accepted the Gemma license on the [model page](https://huggingface.co/google/gemma-3-1b-it). The easiest way is to log in once on your machine with the `hf` command that comes with `huggingface-hub`; the extractor then uses that account automatically:
-
-```Shell
-hf auth login                 # paste your token when asked; saved for later runs
-python extractor.py Documents/docker-cis-v0.pdf
-```
-
-The token is taken from the first of these that is given:
-
-1. the `--hf-token` option: `python extractor.py Documents/docker-cis-v0.pdf --hf-token hf_...`
-2. the `HF_TOKEN` environment variable: `export HF_TOKEN=hf_...`
-3. the account logged in with `hf auth login`
-4. with `--backend hf` only: a prompt in the terminal, if none of the above is set (the input is hidden). With `--backend auto` the local backend is used instead.
-
-A token typed on the command line is saved in your shell history, so logging in (or options 2 and 4) is safer on shared machines. Use `--hf-model` to try a different model from the Hub.
-
-### Local backend
-
-To run the model on your own machine (needs `llama-cpp-python`; no token, but a ~2 GB download on the first run and a GPU is recommended), add `--backend local` to any of the runs above. `--backend auto` also does this when no Hugging Face token is found:
-
-```Shell
-python extractor.py Documents/docker-cis-v0.pdf --backend local --prompt chain-of-thought
-```
-
 ### Quick check on part of a document
 
 `--max-chunks N` processes only the first N chunks of the PDF, which is enough to check that everything works without waiting for the whole document:
@@ -192,26 +182,11 @@ When `--max-chunks` is also used, the file names get a `-1chunk` (or `-Nchunks`)
 
 ## Tests
 
-The unit tests don't load the model or call the API, so they need neither a GPU nor a token:
+The unit tests replace the model with fakes, so they need neither the model download nor a Hugging Face token:
 
 ```Shell
 pytest test_extractor.py
 ```
-
-## GitHub Actions
-
-The **Extractor** workflow (`.github/workflows/extractor.yml`) runs when `extractor.py`, `test_extractor.py`, `requirements.txt` or the workflow itself changes on `main`. It:
-
-1. runs `test_extractor.py`
-2. runs one chunk of `Documents/docker-cis-v2.pdf` through the Hugging Face backend and prints the KDEs in the job log
-
-Step 2 only runs when you start the workflow by hand, because it needs your Hugging Face API token. Open the **Actions** tab, select **Extractor**, click **Run workflow**, and fill in:
-
-- **Hugging Face API token**: create one at [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens) (read access is enough) on an account that has accepted the Gemma license. It is hidden in the job log.
-- **PDF** and **Prompt type**: default to `Documents/docker-cis-v2.pdf` and `zero-shot`.
-- **Example PDF** and **Example expected output** (one-shot only, optional): paths in the repo to your own one-shot example, as described in [One-shot](#one-shot). Fill in both or neither; left blank, the built-in example is used.
-
-Automatic runs (on push or pull request) only run step 1.
 
 # Task-2: Comparator
 
@@ -257,20 +232,87 @@ The last argument in gives the file path you want the CSV to output to.
 
 For each task we had a separate test file and when do the [github actions](https://github.com/JPedroPV/RequirementsAnalyzerCOMP6700/actions) the test cases are checked under ``/build/Test_with_pytest. ``
 
-The binary that can be used to run the entire project is called by:
+## Binary
+
+`run_everything` runs Tasks 1–3 in one go on two PDFs. It is built from `run_everything.py` with [PyInstaller](https://pyinstaller.org/en/stable/).
+
+### Building it
+
+From the repository root, in a Python 3.12 virtual environment (see [Venv](#venv)):
 
 ```Shell
-./run_everything <input_file_1.pdf> <input_file_2.pdf> [--backend auto|hf|local] [--hf-token TOKEN]
+python -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt pyinstaller
+
+pyinstaller --noconfirm --clean --onefile --name run_everything \
+    --collect-all llama_cpp \
+    --collect-submodules huggingface_hub \
+    --exclude-module torch --exclude-module torchvision --exclude-module transformers \
+    --exclude-module onnxruntime --exclude-module scipy --exclude-module sklearn \
+    --exclude-module IPython --exclude-module jedi \
+    run_everything.py
+
+cp dist/run_everything .
 ```
 
-For example:
+Or with Conda (see [Conda](#conda)), the same build command in the `requirements-analyzer` environment:
+
+```Shell
+conda env create --file environment.yml     # once
+conda activate requirements-analyzer
+pip install pyinstaller
+
+pyinstaller --noconfirm --clean --onefile --name run_everything \
+    --collect-all llama_cpp \
+    --collect-submodules huggingface_hub \
+    --exclude-module torch --exclude-module torchvision --exclude-module transformers \
+    --exclude-module onnxruntime --exclude-module scipy --exclude-module sklearn \
+    --exclude-module IPython --exclude-module jedi \
+    run_everything.py
+
+cp dist/run_everything .
+```
+
+On an Apple Silicon Mac this produces a single ~190 MB executable (`Mach-O 64-bit executable arm64`) in about a minute.
+
+- `--onefile` bundles Python and all the libraries into a single executable, `dist/run_everything`. The last line copies it to the repository root so it can be run as `./run_everything`.
+- `--collect-all llama_cpp` includes llama.cpp's compiled library, which runs the model and which PyInstaller does not find on its own.
+- `--collect-submodules huggingface_hub` includes the parts of `huggingface-hub` that the model download loads by name at run time, which PyInstaller also cannot see.
+- The `--exclude-module` options leave out large libraries that none of the scripts use but that other libraries mention as optional extras (PyInstaller bundles anything that is installed and mentioned). Without them the binary is about 430 MB instead of about 190 MB.
+- `--noconfirm --clean` overwrite the previous build without asking and start from a clean cache.
+
+The build takes about a minute. The binary only runs on the operating system it was built on (a binary built on macOS won't run on Linux or Windows), so build it on the machine that will run it. Rebuild after changing any of the scripts. PyInstaller also leaves a `build/` folder and a `run_everything.spec` file; later builds can reuse the spec file with `pyinstaller run_everything.spec`.
+
+Each start takes a few seconds (up to ~20 s the first time on macOS) while the single-file binary unpacks itself, before any output appears.
+
+### Before running it
+
+- **Run it from the repository root.** It reads the PDFs from `Documents/` and writes to `Extractor_Outputs/`, `Comparator_Outputs/` and `Executor_Outputs/`, all relative to the folder it is started from.
+- **Hadolint** must be installed and on the `PATH`, since Task 3 runs it as a separate program (on macOS: `brew install hadolint`; otherwise see the [Hadolint releases](https://github.com/hadolint/hadolint/releases)).
+- **`dockerfiles.zip`** must be in the repository root. It is not in the repository (it is listed in `.gitignore`).
+- **A Hugging Face account** that has accepted the Gemma license, logged in once with `hf auth login` (see [Hugging Face account](#hugging-face-account)). The first run downloads the model (about 1 GB); later runs reuse it.
+
+### Running it
+
+```Shell
+./run_everything <input_file_1.pdf> <input_file_2.pdf> [--hf-token TOKEN]
+```
+
+The five inputs from the assignment:
 
 ```Shell
 ./run_everything Documents/docker-cis-v0.pdf Documents/docker-cis-v1.pdf
-./run_everything Documents/docker-cis-v0.pdf Documents/docker-cis-v1.pdf --backend hf --hf-token hf_...
-./run_everything Documents/docker-cis-v0.pdf Documents/docker-cis-v1.pdf --backend local
+./run_everything Documents/docker-cis-v0.pdf Documents/docker-cis-v2.pdf
+./run_everything Documents/docker-cis-v1.pdf Documents/docker-cis-v2.pdf
+./run_everything Documents/docker-cis-v1.pdf Documents/docker-cis-v1.pdf
+./run_everything Documents/docker-cis-v2.pdf Documents/docker-cis-v2.pdf
 ```
 
-`./run_everything --help` lists the options and the files each task writes.
+If you are not logged in with `hf auth login`, pass the token instead (or set `HF_TOKEN`, or paste it when asked):
 
-`--backend` picks how Task 1 runs the model (see [Backends](#task-1-extractor)): by default the Hugging Face API if a token is found (logged in with `hf auth login`, `--hf-token`, or `HF_TOKEN`), otherwise the local model.
+```Shell
+./run_everything Documents/docker-cis-v0.pdf Documents/docker-cis-v1.pdf --hf-token hf_...
+```
+
+`./run_everything --help` lists the options and the files each task writes. Without building the binary, `python run_everything.py` takes the same arguments.

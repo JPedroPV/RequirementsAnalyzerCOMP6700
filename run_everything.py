@@ -6,7 +6,8 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(
         prog="run_everything",
         description="Run Tasks 1-3 on two PDFs:\n"
-                    "  1. extract the key data elements (KDEs) of each PDF with Gemma 3 1B\n"
+                    "  1. extract the key data elements (KDEs) of each PDF with Gemma 3 1B,\n"
+                    "     run locally with llama.cpp\n"
                     "  2. compare the two sets of KDEs\n"
                     "  3. map the differences to Hadolint rules and scan the Dockerfiles",
         epilog="""outputs (<tag> is <pdf 1 name>_<pdf 2 name>):
@@ -18,22 +19,21 @@ if __name__ == "__main__":
 
 examples:
   run_everything Documents/docker-cis-v0.pdf Documents/docker-cis-v1.pdf
-  run_everything v0.pdf v1.pdf --backend hf --hf-token hf_...
-  run_everything v0.pdf v1.pdf --backend local
+  run_everything v0.pdf v1.pdf --hf-token hf_...
 
-Hugging Face token: log in once with `hf auth login` (or use --hf-token / HF_TOKEN).""",
+The model (~1 GB) is downloaded on the first run. Its Hugging Face repository is gated, so
+log in once with `hf auth login` (or use --hf-token / HF_TOKEN) on an account that has
+accepted the Gemma license at https://huggingface.co/google/gemma-3-1b-it-qat-q4_0-gguf.""",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     p.add_argument("input_file_1", metavar="PDF_1", help="first PDF, e.g. docker-cis-v0.pdf")
     p.add_argument("input_file_2", metavar="PDF_2", help="second PDF, e.g. docker-cis-v1.pdf")
-    p.add_argument("--backend", choices=extractor.BACKENDS, default=extractor.BACKEND,
-                   help=extractor.BACKEND_HELP)
     p.add_argument("--hf-token", metavar="TOKEN", help=extractor.HF_TOKEN_HELP)
     args = p.parse_args()
 
     # Task 1
     first, second = extractor.main(args.input_file_1, args.input_file_2, save=True,
-                                   backend=args.backend, hf_token=args.hf_token)
+                                   hf_token=args.hf_token)
 
     # Task 2
     tag = f"{first.pdf.stem}_{second.pdf.stem}"

@@ -5,3 +5,7 @@ __pycache__
 extracted_dockerfiles/
 dockerfiles.zip
 Executor_Outputs/test_v0_v1_executor_data.csv
+build/
+dist/
+run_everything
+run_everything.spec
