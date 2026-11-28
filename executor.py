@@ -4,6 +4,8 @@ import zipfile
 import subprocess
 import json
 import pandas as pd
+import sys
+from pathlib import Path
 
 # --------------------------------------------------------------------------------------------
 # Read text file from comparator and turn into dictionary
@@ -202,18 +204,30 @@ def generate_CSV(df, output):
 # #df.to_csv("test.csv", index=False)
 # generate_CSV(df, "executor_data.csv")
 
-def main():
+def main(file_1, file_2, output_file):
+    # Find difference.txt from two input file
+    find_diff(file_1, file_2)
+    # Execute hadolint from the dockerfiles and difference.txt, dockerfiles will always be the same and differences changes based on above
+    df = exec_hadolint("dockerfiles.zip", "differences.txt")
+    # Generate the final CSV output in output_file
+    generate_CSV(df, output_file)
+
+
     # Test against all files, generating CSVs everytime
-    find_diff("./Comparator_Outputs/test_v0_v1_name_differences.txt", "./Comparator_Outputs/test_no_req.txt")
-    df = exec_hadolint("dockerfiles.zip", "differences.txt")
-    generate_CSV(df, "./Executor_Outputs/test_v0_v1_executor_data.csv")
+    # find_diff("./Comparator_Outputs/test_v0_v1_name_differences.txt", "./Comparator_Outputs/test_no_req.txt")
+    # df = exec_hadolint("dockerfiles.zip", "differences.txt")
+    # generate_CSV(df, "./Executor_Outputs/test_v0_v1_executor_data.csv")
 
-    find_diff("./Comparator_Outputs/v0_v1_name_differences.txt", "./Comparator_Outputs/v0_v1_requirements_differences.txt")
-    df = exec_hadolint("dockerfiles.zip", "differences.txt")
-    generate_CSV(df, "./Executor_Outputs/v0_v1_executor_data.csv")
+    # find_diff("./Comparator_Outputs/v0_v1_name_differences.txt", "./Comparator_Outputs/v0_v1_requirements_differences.txt")
+    # df = exec_hadolint("dockerfiles.zip", "differences.txt")
+    # generate_CSV(df, "./Executor_Outputs/v0_v1_executor_data.csv")
 
-    find_diff("./Comparator_Outputs/v1_v2_name_differences.txt", "./Comparator_Outputs/v1_v2_requirements_differences.txt")
-    df = exec_hadolint("dockerfiles.zip", "differences.txt")
-    generate_CSV(df, "./Executor_Outputs/v1_v2_executor_data.csv")
+    # find_diff("./Comparator_Outputs/v1_v2_name_differences.txt", "./Comparator_Outputs/v1_v2_requirements_differences.txt")
+    # df = exec_hadolint("dockerfiles.zip", "differences.txt")
+    # generate_CSV(df, "./Executor_Outputs/v1_v2_executor_data.csv")
 
-main()
+if __name__ == "__main__":
+    if len(sys.argv) != 4:
+        sys.exit("Usage: comparator.py <file_name_diff.txt> <file_req_diff.txt> <output.csv>")
+    FILE_1, FILE_2, OUTPUT_FILE = sys.argv[1:4]
+    main(FILE_1, FILE_2, OUTPUT_FILE)
