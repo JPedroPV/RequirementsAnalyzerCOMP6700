@@ -28,7 +28,8 @@ Usage:
 One-shot example (--example-pdf + --example-yaml; otherwise a built-in example is used):
     The PDF is the example input: keep it short (a page or two). Its text has to fit in the
     model's context next to a document chunk, so chunks shrink to make room for it.
-    The YAML is the expected output for that PDF, in the same format this script writes:
+    The YAML (.yaml, .yml or .txt) is the expected output for that PDF, in the same format
+    this script writes:
         Insecure Registries:
           name: Insecure Registries
           requirements:
@@ -168,8 +169,8 @@ def load_example(pdf_path, yaml_path):
     pdf_path, yaml_path = Path(pdf_path).expanduser(), Path(yaml_path).expanduser()
     if not pdf_path.is_file() or pdf_path.suffix.lower() != ".pdf":
         raise ValueError(f"example PDF not found or not a .pdf file: {pdf_path}")
-    if not yaml_path.is_file() or yaml_path.suffix.lower() not in (".yaml", ".yml"):
-        raise ValueError(f"example YAML not found or not a .yaml/.yml file: {yaml_path}")
+    if not yaml_path.is_file() or yaml_path.suffix.lower() not in (".yaml", ".yml", ".txt"):
+        raise ValueError(f"example YAML not found or not a .yaml/.yml/.txt file: {yaml_path}")
 
     text, _ = extract_text(pdf_path)
     try:
@@ -448,7 +449,8 @@ def parse_args():
     p.add_argument("--example-pdf", type=Path,
                    help="one-shot example input PDF (use with --example-yaml)")
     p.add_argument("--example-yaml", type=Path,
-                   help="expected output YAML for --example-pdf, in this script's output format")
+                   help="expected output for --example-pdf, in this script's YAML output format "
+                        "(.yaml, .yml or .txt)")
     p.add_argument("--backend", choices=("local", "hf"), default=BACKEND,
                    help="local = llama.cpp on this machine; hf = Hugging Face Inference API, "
                         f"needs HF_TOKEN set (default: {BACKEND})")

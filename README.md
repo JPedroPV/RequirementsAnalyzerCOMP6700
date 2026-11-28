@@ -104,7 +104,7 @@ Instructions plus one worked example of the expected output. Without extra optio
 python extractor.py Documents/docker-cis-v0.pdf --prompt one-shot
 ```
 
-To use your own example, give a short example PDF (a page or two) and the YAML you would expect for it, in the output format above:
+To use your own example, give a short example PDF (a page or two) and the output you would expect for it, in the YAML format above (the file can be `.yaml`, `.yml` or `.txt`):
 
 ```Shell
 python extractor.py Documents/docker-cis-v0.pdf --prompt one-shot \
@@ -170,6 +170,7 @@ Step 2 only runs when you start the workflow by hand, because it needs your Hugg
 
 - **Hugging Face API token**: create one at [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens) (read access is enough) on an account that has accepted the Gemma license. It is hidden in the job log.
 - **PDF** and **Prompt type**: default to `Documents/docker-cis-v2.pdf` and `zero-shot`.
+- **Example PDF** and **Example expected output** (one-shot only, optional): paths in the repo to your own one-shot example, as described in [One-shot](#one-shot). Fill in both or neither; left blank, the built-in example is used.
 
 Automatic runs (on push or pull request) only run step 1.
 
