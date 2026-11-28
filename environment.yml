@@ -1,23 +1,24 @@
 name: requirements-analyzer
 channels:
   - conda-forge
-  - pytorch
 dependencies:
   - python=3.12
-  - pyyaml
-  - pymupdf
-  - langchain-text-splitters
-  - pypdf
-  - pytest
-  - pytorch
-  - transformers
-  - numpy
-  - pandas
-  - pyarrow
-  - python-dateutil
-  - tzdata
   - pip
+  # Exact versions of the environment the tests pass in. Installed with pip, so they match
+  # PyPI's releases exactly (conda-forge builds can lag behind or be named differently).
   - pip:
-      - llama-cpp-python
-      - huggingface-hub
-      - tokenizers
+      - PyYAML==6.0.3
+      - pymupdf==2.0
+      - langchain-text-splitters==1.1.3
+      - pypdf==6.21.2
+      - pytest==9.2.0
+      - torch==2.14.0
+      - transformers==5.22.0
+      - numpy==2.5.3
+      - pandas==3.0.6
+      - pyarrow==26.0.0
+      - python-dateutil==2.9.0.post0
+      - tzdata==2026.5
+      - llama-cpp-python==0.3.36
+      - huggingface-hub==1.32.0
+      - tokenizers==0.23.3

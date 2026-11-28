@@ -2,14 +2,16 @@
 LangChain is used only for chunking (RecursiveCharacterTextSplitter).
 
 Backends (--backend):
-    local  (default) Gemma 3 1B as a GGUF file, run on this machine with llama.cpp.
+    hf     (default) Gemma 3 1B (google/gemma-3-1b-it) through the Hugging Face Inference
+           API, so no GPU or model download is needed. Requires a Hugging Face account that
+           has accepted the Gemma license on https://huggingface.co/google/gemma-3-1b-it.
+           Its API token is taken from --hf-token, else the HF_TOKEN environment variable,
+           else the account logged in on this machine (`hf auth login`); with none of these
+           and a terminal, it asks for the token. On GitHub Actions, run the "Extractor"
+           workflow by hand; it asks for the token when you start it.
+    local  The same model as a GGUF file, run on this machine with llama.cpp.
            Chunks are processed in parallel: each worker process loads its own copy of the
            model (a llama.cpp model can't serve two requests at once).
-    hf     The same model (google/gemma-3-1b-it) through the Hugging Face Inference API, so
-           no GPU or model download is needed. Requires a Hugging Face API token in the
-           HF_TOKEN environment variable, from an account that has accepted the Gemma
-           license on https://huggingface.co/google/gemma-3-1b-it. On GitHub Actions, run
-           the "Extractor" workflow by hand; it asks for the token when you start it.
 
 Setup:
     pip install pymupdf langchain-text-splitters huggingface-hub tokenizers
@@ -23,8 +25,11 @@ Usage:
     python extractor.py my.pdf --prompt one-shot --save  # also write files to OUTPUT_DIR
     python extractor.py my.pdf --prompt chain-of-thought
     python extractor.py my.pdf --prompt one-shot --example-pdf ex.pdf --example-yaml ex.yaml
-    HF_TOKEN=hf_... python extractor.py my.pdf --backend hf
-    python extractor.py my.pdf --backend hf --max-chunks 1   # quick check: first chunk only
+    hf auth login && python extractor.py my.pdf          # use the logged-in account
+    python extractor.py my.pdf --hf-token hf_...         # or give a token directly
+    HF_TOKEN=hf_... python extractor.py my.pdf           # or from the environment
+    python extractor.py my.pdf --max-chunks 1            # quick check: first chunk only
+    python extractor.py my.pdf --backend local           # run the model on this machine
 
 One-shot example (--example-pdf + --example-yaml; otherwise a built-in example is used):
     The PDF is the example input: keep it short (a page or two). Its text has to fit in the
@@ -70,7 +75,7 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter
 PDF_PATH = Path("Documents/docker-cis-v2.pdf")
 QUESTION = "List every element and the requirements for each one."
 PROMPT_TYPE = "zero-shot"            # "zero-shot" | "one-shot" | "chain-of-thought"
-BACKEND = "local"                    # "local" (llama.cpp) | "hf" (Hugging Face Inference API)
+BACKEND = "hf"                       # "hf" (Hugging Face Inference API) | "local" (llama.cpp)
 OUTPUT_DIR = Path("Extractor_Outputs")   # where --save writes the YAML and the LLM log
 
 REPO = "unsloth/gemma-3-1b-it-GGUF"  # local backend: GGUF build of the model
@@ -513,6 +518,10 @@ def parse_args():
     p.add_argument("--save", action="store_true",
                    help=f"also write the result YAML and the LLM log to {OUTPUT_DIR} "
                         "(default: only print the result to the console)")
+    p.add_argument("--hf-token", metavar="TOKEN",
+                   help="Hugging Face API token for the hf backend (default: the HF_TOKEN "
+                        "environment variable, else the account logged in with "
+                        "`hf auth login`, else asked for in the terminal)")
     p.add_argument("--hf-model", default=HF_MODEL,
                    help=f"Hub model id for --backend hf (default: {HF_MODEL})")
     args = p.parse_intermixed_args()  # lets options go between the two PDFs
@@ -527,15 +536,39 @@ def parse_args():
     return args
 
 
-def load_tokenizer(backend, hf_model=HF_MODEL):
+def cached_login_token():
+    """The token saved on this machine by `hf auth login`, or None if not logged in."""
+    try:
+        from huggingface_hub import get_token
+        return get_token()
+    except Exception:  # huggingface_hub missing or its token file unreadable
+        return None
+
+
+def resolve_hf_token(hf_token=None):
+    """The Hugging Face API token (it identifies the account), from the first of: the
+    hf_token argument (--hf-token), the HF_TOKEN environment variable, the account logged
+    in on this machine (`hf auth login`), or a hidden prompt when running in a terminal.
+    Exits if none is found."""
+    token = (hf_token or os.environ.get("HF_TOKEN") or cached_login_token() or "").strip()
+    if not token and sys.stdin is not None and sys.stdin.isatty():
+        # Run from a terminal (e.g. the run_everything binary): ask instead of failing.
+        import getpass
+        token = getpass.getpass("Hugging Face API token (input hidden): ").strip()
+    if not token:
+        sys.exit("Error: the Hugging Face backend needs an API token: log in with "
+                 "`hf auth login`, pass --hf-token, or set the HF_TOKEN environment variable "
+                 "(on GitHub Actions: enter it when starting the Extractor workflow). "
+                 "Or use --backend local to run the model locally.")
+    os.environ["HF_TOKEN"] = token  # init_worker reads it from here
+    return token
+
+
+def load_tokenizer(backend, hf_model=HF_MODEL, hf_token=None):
     """Returns (model_ref, llm_name, n_tokens): what init_worker loads, the name written to
     the LLM log, and a function counting the model's tokens in a string."""
     if backend == "hf":
-        token = os.environ.get("HF_TOKEN")
-        if not token:
-            sys.exit("Error: --backend hf needs a Hugging Face API token in the HF_TOKEN "
-                     "environment variable (on GitHub Actions: enter it when starting the Extractor "
-                     "workflow).")
+        token = resolve_hf_token(hf_token)
         from huggingface_hub import hf_hub_download
         from tokenizers import Tokenizer
         try:
@@ -579,12 +612,14 @@ def save_outputs(pdf_path, prompt_type, max_chunks, kdes, records):
 
 
 def main(input_file_1=None, input_file_2=None, *, prompt_type=PROMPT_TYPE, backend=BACKEND,
-         save=False, max_chunks=None, example_pdf=None, example_yaml=None, hf_model=HF_MODEL):
+         save=False, max_chunks=None, example_pdf=None, example_yaml=None, hf_model=HF_MODEL,
+         hf_token=None):
     """Extract the KDEs of one or two PDFs, e.g. two versions of a document to compare.
 
     With no input file, PDF_PATH is used. The model is loaded once and the chunks of both
     documents share one worker pool. Each document's KDEs are printed; with save=True they
-    are also written to OUTPUT_DIR, along with the LLM log.
+    are also written to OUTPUT_DIR, along with the LLM log. hf_token is the Hugging Face API
+    token for the hf backend; see resolve_hf_token() for where it's looked for otherwise.
 
     Returns one Extraction(pdf, kdes, yaml_path) per input file, in order:
 
@@ -603,7 +638,7 @@ def main(input_file_1=None, input_file_2=None, *, prompt_type=PROMPT_TYPE, backe
     for pdf_path in pdf_paths:
         if not pdf_path.is_file() or pdf_path.suffix.lower() != ".pdf":
             sys.exit(f"Error: PDF not found or not a .pdf file: {pdf_path}")
-    model_ref, llm_name, n_tokens = load_tokenizer(backend, hf_model)
+    model_ref, llm_name, n_tokens = load_tokenizer(backend, hf_model, hf_token)
 
     # One-shot with an example PDF: chunk the example the same way as the document and
     # give each example chunk only the part of the example YAML it covers.
@@ -690,7 +725,7 @@ def cli():
     args = parse_args()
     main(*args.pdfs, prompt_type=args.prompt, backend=args.backend, save=args.save,
          max_chunks=args.max_chunks, example_pdf=args.example_pdf,
-         example_yaml=args.example_yaml, hf_model=args.hf_model)
+         example_yaml=args.example_yaml, hf_model=args.hf_model, hf_token=args.hf_token)
 
 
 if __name__ == "__main__":

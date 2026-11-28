@@ -75,13 +75,13 @@ The model can run in two ways (the "backend"):
 
 | Backend             | What runs the model                                                                                                                                                                                   | Needs                                                                                                                                                                                                             |
 | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `local` (default) | [llama.cpp](https://github.com/abetlen/llama-cpp-python) on your machine, using the GGUF build of the model ([`unsloth/gemma-3-1b-it-GGUF`](https://huggingface.co/unsloth/gemma-3-1b-it-GGUF), BF16) | `llama-cpp-python`. The model (~2 GB) downloads on the first run. A GPU is recommended.                                                                                                                         |
-| `hf`              | The [Hugging Face Inference API](https://huggingface.co/docs/inference-providers), with the original `google/gemma-3-1b-it`                                                                          | A Hugging Face API token in the `HF_TOKEN` environment variable, from an account that has accepted the Gemma license on the [model page](https://huggingface.co/google/gemma-3-1b-it). No GPU or model download. |
+| `hf` (default)    | The [Hugging Face Inference API](https://huggingface.co/docs/inference-providers), with the original `google/gemma-3-1b-it`                                                                          | A Hugging Face API token (in the `HF_TOKEN` environment variable, or typed in when asked), from an account that has accepted the Gemma license on the [model page](https://huggingface.co/google/gemma-3-1b-it). No GPU or model download. |
+| `local`           | [llama.cpp](https://github.com/abetlen/llama-cpp-python) on your machine, using the GGUF build of the model ([`unsloth/gemma-3-1b-it-GGUF`](https://huggingface.co/unsloth/gemma-3-1b-it-GGUF), BF16) | `llama-cpp-python`. The model (~2 GB) downloads on the first run. A GPU is recommended.                                                                                                                         |
 
 ## Usage
 
 ```Shell
-python extractor.py [PDF_1 [PDF_2]] [--prompt TYPE] [--backend local|hf] [--save] [--max-chunks N]
+python extractor.py [PDF_1 [PDF_2]] [--prompt TYPE] [--backend hf|local] [--save] [--max-chunks N]
 ```
 
 Give one PDF, or two (for example two versions of a document to compare in Task 2):
@@ -137,23 +137,38 @@ The model writes brief step-by-step reasoning before its answer (find each recom
 python extractor.py Documents/docker-cis-v0.pdf --prompt chain-of-thought
 ```
 
-### Hugging Face backend
+### Hugging Face token
 
-Add `--backend hf` to any of the runs above:
+Every run uses the Hugging Face backend unless told otherwise, so it needs a Hugging Face API token. Create one at [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens) (read access is enough) on an account that has accepted the Gemma license on the [model page](https://huggingface.co/google/gemma-3-1b-it). The easiest way is to log in once on your machine with the `hf` command that comes with `huggingface-hub`; the extractor then uses that account automatically:
 
 ```Shell
-export HF_TOKEN=hf_...        # your Hugging Face API token
-python extractor.py Documents/docker-cis-v0.pdf --backend hf --prompt chain-of-thought
+hf auth login                 # paste your token when asked; saved for later runs
+python extractor.py Documents/docker-cis-v0.pdf
 ```
 
-Use `--hf-model` to try a different model from the Hub.
+The token is taken from the first of these that is given:
+
+1. the `--hf-token` option: `python extractor.py Documents/docker-cis-v0.pdf --hf-token hf_...`
+2. the `HF_TOKEN` environment variable: `export HF_TOKEN=hf_...`
+3. the account logged in with `hf auth login`
+4. a prompt in the terminal, if none of the above is set (the input is hidden)
+
+A token typed on the command line is saved in your shell history, so logging in (or options 2 and 4) is safer on shared machines. Use `--hf-model` to try a different model from the Hub.
+
+### Local backend
+
+To run the model on your own machine instead (needs `llama-cpp-python`; no token, but a ~2 GB download on the first run and a GPU is recommended), add `--backend local` to any of the runs above:
+
+```Shell
+python extractor.py Documents/docker-cis-v0.pdf --backend local --prompt chain-of-thought
+```
 
 ### Quick check on part of a document
 
 `--max-chunks N` processes only the first N chunks of the PDF, which is enough to check that everything works without waiting for the whole document:
 
 ```Shell
-python extractor.py Documents/docker-cis-v0.pdf --backend hf --max-chunks 1
+python extractor.py Documents/docker-cis-v0.pdf --max-chunks 1
 ```
 
 ### Saving the output
@@ -239,5 +254,13 @@ Something something github actions
 The binary that can be used to run the entire project is called by:
 
 ```Shell
-./run_everything
+./run_everything <input_file_1.pdf> <input_file_2.pdf> [--hf-token TOKEN]
 ```
+
+For example:
+
+```Shell
+./run_everything Documents/docker-cis-v0.pdf Documents/docker-cis-v1.pdf --hf-token hf_...
+```
+
+Task 1 uses the Hugging Face API, so it needs a Hugging Face API token (see [Hugging Face token](#hugging-face-token)). If you are logged in with `hf auth login`, no token option is needed. Otherwise pass `--hf-token`, set `HF_TOKEN`, or paste the token when asked.

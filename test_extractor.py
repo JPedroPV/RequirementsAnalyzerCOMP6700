@@ -304,10 +304,105 @@ def test_parse_reply_rejects_text_without_json():
         extractor.parse_reply("no json here")
 
 
+class FakeStdin:
+    def __init__(self, tty):
+        self.tty = tty
+
+    def isatty(self):
+        return self.tty
+
+
+def not_logged_in(monkeypatch):
+    """Ignore any real `hf auth login` on the machine running the tests."""
+    monkeypatch.setattr(extractor, "cached_login_token", lambda: None)
+
+
 def test_hf_backend_requires_token(monkeypatch):
     monkeypatch.delenv("HF_TOKEN", raising=False)
+    not_logged_in(monkeypatch)
+    monkeypatch.setattr(sys, "stdin", FakeStdin(tty=False))  # e.g. CI: nobody to ask
 
     with pytest.raises(SystemExit, match="HF_TOKEN"):
+        extractor.load_tokenizer("hf")
+
+
+def test_hf_backend_asks_for_token_in_a_terminal(monkeypatch):
+    import getpass
+    import huggingface_hub
+
+    monkeypatch.setenv("HF_TOKEN", "")  # empty = unset; and undone after the test
+    not_logged_in(monkeypatch)
+    monkeypatch.setattr(sys, "stdin", FakeStdin(tty=True))
+    monkeypatch.setattr(getpass, "getpass", lambda prompt: "  hf_typed  ")
+    used = {}
+
+    def fake_download(repo, filename, token):
+        used["token"] = token
+        raise RuntimeError("offline")  # stop before loading a real tokenizer
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", fake_download)
+
+    with pytest.raises(SystemExit, match="could not download"):
+        extractor.load_tokenizer("hf")
+    assert used["token"] == "hf_typed"
+    assert extractor.os.environ["HF_TOKEN"] == "hf_typed"  # for the worker threads
+
+
+@pytest.mark.parametrize("arg, env, login, expected", [
+    ("hf_arg", "hf_env", "hf_login", "hf_arg"),    # --hf-token wins
+    (None, "hf_env", "hf_login", "hf_env"),        # then HF_TOKEN
+    (None, "", "hf_login", "hf_login"),            # then the `hf auth login` account
+    ("  hf_arg  ", "", None, "hf_arg"),            # spaces from copy-paste are dropped
+])
+def test_resolve_hf_token(monkeypatch, arg, env, login, expected):
+    monkeypatch.setenv("HF_TOKEN", env)  # also undoes resolve_hf_token setting it
+    monkeypatch.setattr(extractor, "cached_login_token", lambda: login)
+    monkeypatch.setattr(sys, "stdin", FakeStdin(tty=True))  # must not prompt
+
+    assert extractor.resolve_hf_token(arg) == expected
+    assert extractor.os.environ["HF_TOKEN"] == expected  # for the worker threads
+
+
+def test_cached_login_token_reads_hf_login(monkeypatch):
+    import huggingface_hub
+
+    monkeypatch.setattr(huggingface_hub, "get_token", lambda: "hf_saved")
+    assert extractor.cached_login_token() == "hf_saved"
+
+    def broken():
+        raise OSError("token file unreadable")
+    monkeypatch.setattr(huggingface_hub, "get_token", broken)
+    assert extractor.cached_login_token() is None
+
+
+def test_parse_args_hf_token(monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["extractor.py", "a.pdf", "--hf-token", "hf_abc"])
+
+    assert extractor.parse_args().hf_token == "hf_abc"
+
+
+def test_main_passes_hf_token_to_tokenizer(monkeypatch, tmp_path):
+    pdf = make_pdf(tmp_path / "doc.pdf", ["text"])
+    seen = {}
+
+    def fake_load_tokenizer(backend, model, token=None):
+        seen["token"] = token
+        raise SystemExit("stop after the token check")
+    monkeypatch.setattr(extractor, "load_tokenizer", fake_load_tokenizer)
+
+    with pytest.raises(SystemExit):
+        extractor.main(pdf, hf_token="hf_abc")
+    assert seen["token"] == "hf_abc"
+
+
+def test_hf_backend_exits_if_no_token_is_typed(monkeypatch):
+    import getpass
+
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    not_logged_in(monkeypatch)
+    monkeypatch.setattr(sys, "stdin", FakeStdin(tty=True))
+    monkeypatch.setattr(getpass, "getpass", lambda prompt: "")
+
+    with pytest.raises(SystemExit, match="needs an API token"):
         extractor.load_tokenizer("hf")
 
 
@@ -423,7 +518,8 @@ def fake_pipeline(monkeypatch, tmp_path):
 
     for name in ("_llm", "_prompt_type", "_backend"):  # restore what fake_init_worker sets
         monkeypatch.setattr(extractor, name, getattr(extractor, name))
-    monkeypatch.setattr(extractor, "load_tokenizer", lambda backend, model: (model, "fake", len))
+    monkeypatch.setattr(extractor, "load_tokenizer",
+                        lambda backend, model, token=None: (model, "fake", len))
     monkeypatch.setattr(extractor, "init_worker", fake_init_worker)
     monkeypatch.setattr(extractor, "CHUNK_TOKENS", 1000)
     out_dir = tmp_path / "out"
