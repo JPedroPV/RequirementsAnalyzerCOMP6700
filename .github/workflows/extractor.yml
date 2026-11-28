@@ -1,10 +1,11 @@
 # Tests Task 1 (extractor.py) on its own, separately from the other tasks' tests:
 #   1. Unit tests: only test_extractor.py. No model or API key needed.
 #   2. One chunk of a real PDF through the Hugging Face Inference API, printed to the log.
-#      Needs a repository secret named HF_TOKEN holding a Hugging Face API token from an
-#      account that has accepted the Gemma license (https://huggingface.co/google/gemma-3-1b-it).
-# Runs when the extractor's files change, or by hand from the Actions tab:
-# "Extractor" > "Run workflow" (where you can also pick the PDF and prompt type).
+#      Only when started by hand: Actions tab > "Extractor" > "Run workflow", which asks for
+#      a Hugging Face API token (from an account that has accepted the Gemma license at
+#      https://huggingface.co/google/gemma-3-1b-it), the PDF and the prompt type.
+# Push / pull request runs (when the extractor's files change) only do step 1, since there is
+# nobody to ask for a token.
 
 name: Extractor
 
@@ -17,6 +18,9 @@ on:
     paths: [extractor.py, test_extractor.py, requirements.txt, .github/workflows/extractor.yml]
   workflow_dispatch:
     inputs:
+      hf_token:
+        description: Hugging Face API token (read access is enough). Hidden in the logs.
+        required: true
       pdf:
         description: PDF to extract from
         default: Documents/docker-cis-v2.pdf
@@ -33,6 +37,18 @@ jobs:
   extractor:
     runs-on: ubuntu-latest
     steps:
+    # Must come first. GitHub doesn't treat inputs as secrets, so register the token for
+    # masking before any step can print it. It's read from the event file rather than passed
+    # through env, because a step's env values are shown in its log before it runs.
+    - name: Hide the Hugging Face token in logs
+      if: github.event_name == 'workflow_dispatch'
+      run: |
+        token=$(jq -r '.inputs.hf_token // ""' "$GITHUB_EVENT_PATH")
+        if [ -z "$token" ]; then
+          echo "::error::Enter a Hugging Face API token when starting the workflow."
+          exit 1
+        fi
+        echo "::add-mask::$token"
     - uses: actions/checkout@v4
     - name: Set up Python 3.11
       uses: actions/setup-python@v5
@@ -52,16 +68,11 @@ jobs:
     - name: Unit tests
       run: pytest test_extractor.py -v
     - name: Extract one chunk with Hugging Face
+      if: github.event_name == 'workflow_dispatch'
       env:
-        HF_TOKEN: ${{ secrets.HF_TOKEN }}
-        # Push / pull request runs have no inputs, so fall back to the defaults.
-        PDF: ${{ inputs.pdf || 'Documents/docker-cis-v2.pdf' }}
-        PROMPT: ${{ inputs.prompt || 'zero-shot' }}
-      run: |
-        if [ -z "$HF_TOKEN" ]; then
-          echo "::error::Missing HF_TOKEN. Add it under Settings > Secrets and variables > Actions > New repository secret."
-          exit 1
-        fi
-        # One chunk is enough to check the Hugging Face route works end to end. The
-        # extracted elements are printed in this log; no files are written.
-        python extractor.py "$PDF" --backend hf --prompt "$PROMPT" --max-chunks 1
+        HF_TOKEN: ${{ inputs.hf_token }}
+        PDF: ${{ inputs.pdf }}
+        PROMPT: ${{ inputs.prompt }}
+      # One chunk is enough to check the Hugging Face route works end to end. The
+      # extracted elements are printed in this log; no files are written.
+      run: python extractor.py "$PDF" --backend hf --prompt "$PROMPT" --max-chunks 1

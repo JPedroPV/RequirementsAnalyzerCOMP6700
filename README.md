@@ -2,7 +2,7 @@
 
 | Name              | BannerID  | Email              |
 | ----------------- | --------- | ------------------ |
-| Joe Lin           | wha       | jzl0277@auburn.edu |
+| Joe Lin           | 904167907 | jzl0277@auburn.edu |
 | Jeremy Wang       | 904202081 | jdw0134@auburn.edu |
 | Pedro Vasconcelos | 904197253 | jpv0016@auburn.edu |
 
@@ -166,7 +166,12 @@ The **Extractor** workflow (`.github/workflows/extractor.yml`) runs when `extrac
 1. runs `test_extractor.py`
 2. runs one chunk of `Documents/docker-cis-v2.pdf` through the Hugging Face backend and prints the KDEs in the job log
 
-Step 2 needs the API token as a repository secret: on GitHub, go to **Settings > Secrets and variables > Actions > New repository secret**, name it `HF_TOKEN`, and paste the token. To run the workflow by hand with a different PDF or prompt type, open the **Actions** tab, select **Extractor**, and click **Run workflow**.
+Step 2 only runs when you start the workflow by hand, because it needs your Hugging Face API token. Open the **Actions** tab, select **Extractor**, click **Run workflow**, and fill in:
+
+- **Hugging Face API token**: create one at [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens) (read access is enough) on an account that has accepted the Gemma license. It is hidden in the job log.
+- **PDF** and **Prompt type**: default to `Documents/docker-cis-v2.pdf` and `zero-shot`.
+
+Automatic runs (on push or pull request) only run step 1.
 
 # Task-2: Comparator
 
