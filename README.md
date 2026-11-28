@@ -2,7 +2,7 @@
 
 | Name              | BannerID  | Email              |
 | ----------------- | --------- | ------------------ |
-| Joe Lin           | wha       | jzl0277@auburn.edu |
+| Joe Lin           | 904167907 | jzl0277@auburn.edu |
 | Jeremy Wang       | 904202081 | jdw0134@auburn.edu |
 | Pedro Vasconcelos | 904197253 | jpv0016@auburn.edu |
 
@@ -60,9 +60,118 @@ conda deactivate
 
 # Task-1: Extractor
 
-*The LLM we are using for Task 1 is: [Joe please put the name of the llm here]*
+*The LLM we are using for Task 1 is: [Gemma 3 1B, instruction-tuned (`google/gemma-3-1b-it`)](https://huggingface.co/google/gemma-3-1b-it)*
 
-Lorum ipsum
+`extractor.py` reads a PDF, splits it into chunks, asks Gemma 3 1B for the key data elements (KDEs) and their requirements in each chunk, and merges the answers into one nested dictionary:
+
+```yaml
+Insecure Registries:
+  name: Insecure Registries
+  requirements:
+  - The Docker daemon must not be configured to use insecure registries.
+```
+
+The model can run in two ways (the "backend"):
+
+| Backend | What runs the model | Needs |
+| ------- | ------------------- | ----- |
+| `local` (default) | [llama.cpp](https://github.com/abetlen/llama-cpp-python) on your machine, using the GGUF build of the model ([`unsloth/gemma-3-1b-it-GGUF`](https://huggingface.co/unsloth/gemma-3-1b-it-GGUF), BF16) | `llama-cpp-python`. The model (~2 GB) downloads on the first run. A GPU is recommended. |
+| `hf` | The [Hugging Face Inference API](https://huggingface.co/docs/inference-providers), with the original `google/gemma-3-1b-it` | A Hugging Face API token in the `HF_TOKEN` environment variable, from an account that has accepted the Gemma license on the [model page](https://huggingface.co/google/gemma-3-1b-it). No GPU or model download. |
+
+## Usage
+
+```Shell
+python extractor.py [PDF] [--prompt TYPE] [--backend local|hf] [--save] [--max-chunks N]
+```
+
+If no PDF is given, `PDF_PATH` from the CONFIG section at the top of `extractor.py` is used (`Documents/docker-cis-v2.pdf`). By default the result is only printed to the console; add `--save` to also write files (see [Saving the output](#saving-the-output)).
+
+### Zero-shot
+
+Instructions only, no examples.
+
+```Shell
+python extractor.py Documents/docker-cis-v0.pdf --prompt zero-shot
+```
+
+`zero-shot` is the default, so `--prompt zero-shot` can be left out.
+
+### One-shot
+
+Instructions plus one worked example of the expected output. Without extra options, the built-in example (two CIS recommendations and their KDEs) is used:
+
+```Shell
+python extractor.py Documents/docker-cis-v0.pdf --prompt one-shot
+```
+
+To use your own example, give a short example PDF (a page or two) and the YAML you would expect for it, in the output format above:
+
+```Shell
+python extractor.py Documents/docker-cis-v0.pdf --prompt one-shot \
+    --example-pdf example.pdf --example-yaml example.yaml
+```
+
+### Chain-of-thought
+
+The model writes brief step-by-step reasoning before its answer (find each recommendation, decide which element it is about, collect its requirements, merge duplicates). The reasoning is dropped from the final result.
+
+```Shell
+python extractor.py Documents/docker-cis-v0.pdf --prompt chain-of-thought
+```
+
+### Hugging Face backend
+
+Add `--backend hf` to any of the runs above:
+
+```Shell
+export HF_TOKEN=hf_...        # your Hugging Face API token
+python extractor.py Documents/docker-cis-v0.pdf --backend hf --prompt chain-of-thought
+```
+
+Use `--hf-model` to try a different model from the Hub.
+
+### Quick check on part of a document
+
+`--max-chunks N` processes only the first N chunks of the PDF, which is enough to check that everything works without waiting for the whole document:
+
+```Shell
+python extractor.py Documents/docker-cis-v0.pdf --backend hf --max-chunks 1
+```
+
+### Saving the output
+
+`--save` writes two files to `Extractor_Outputs/`:
+
+- `<pdf name>-<prompt type>-kdes.yaml`: the extracted KDEs
+- `<pdf name>-<prompt type>-llm-outputs.txt`: every prompt sent to the LLM and its raw reply, under the headings `*LLM Name*`, `*Prompt Used*`, `*Prompt Type*` and `*LLM Output*`
+
+```Shell
+python extractor.py Documents/docker-cis-v0.pdf --prompt one-shot --save
+```
+
+When `--max-chunks` is also used, the file names get a `-1chunk` (or `-Nchunks`) suffix so they don't overwrite a full run's results.
+
+## Tests
+
+The unit tests don't load the model or call the API, so they need neither a GPU nor a token:
+
+```Shell
+pytest test_extractor.py
+```
+
+## GitHub Actions
+
+The **Extractor** workflow (`.github/workflows/extractor.yml`) runs when `extractor.py`, `test_extractor.py`, `requirements.txt` or the workflow itself changes on `main`. It:
+
+1. runs `test_extractor.py`
+2. runs one chunk of `Documents/docker-cis-v2.pdf` through the Hugging Face backend and prints the KDEs in the job log
+
+Step 2 only runs when you start the workflow by hand, because it needs your Hugging Face API token. Open the **Actions** tab, select **Extractor**, click **Run workflow**, and fill in:
+
+- **Hugging Face API token**: create one at [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens) (read access is enough) on an account that has accepted the Gemma license. It is hidden in the job log.
+- **PDF** and **Prompt type**: default to `Documents/docker-cis-v2.pdf` and `zero-shot`.
+
+Automatic runs (on push or pull request) only run step 1.
 
 # Task-2: Comparator
 

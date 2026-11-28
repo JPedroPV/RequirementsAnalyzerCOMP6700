@@ -1,0 +1,378 @@
+import json
+import sys
+from types import SimpleNamespace
+
+import pymupdf as fitz
+import pytest
+
+# The tests never load a model or call the API, so neither llama-cpp-python nor a
+# Hugging Face token is needed (extractor only imports each backend's library when used).
+import extractor
+
+
+def make_pdf(path, pages):
+    doc = fitz.open()
+    for text in pages:
+        page = doc.new_page()
+        if text:
+            page.insert_text((72, 72), text)
+    doc.save(path)
+    return path
+
+
+# ------------------------------ merge ------------------------------
+def test_merge_combines_same_name_case_insensitively():
+    result = extractor.merge([
+        {"name": "Registry", "requirements": ["Use TLS."]},
+        {"name": "registry", "requirements": ["use tls.", "Restrict access."]},
+    ])
+
+    assert result == {
+        "Registry": {"name": "Registry", "requirements": ["Use TLS.", "Restrict access."]}
+    }
+
+
+def test_merge_skips_blank_names_and_requirements():
+    result = extractor.merge([
+        {"name": "  ", "requirements": ["ignored"]},
+        {"name": "Daemon", "requirements": ["", "  Run rootless.  "]},
+    ])
+
+    assert result == {"Daemon": {"name": "Daemon", "requirements": ["Run rootless."]}}
+
+
+# ----------------------------- prompts -----------------------------
+@pytest.mark.parametrize("prompt_type", list(extractor.PROMPT_BUILDERS))
+def test_prompts_include_chunk_and_rules(prompt_type):
+    prompt = extractor.PROMPT_BUILDERS[prompt_type]("CHUNK-TEXT")
+
+    assert "CHUNK-TEXT" in prompt
+    assert extractor.QUESTION in prompt
+    assert extractor.RULES in prompt
+
+
+def test_one_shot_prompt_embeds_example():
+    example = {"elements": [{"name": "Ulimit", "requirements": ["Set it."]}]}
+    prompt = extractor.build_one_shot_prompt("doc", "EXAMPLE-TEXT", example)
+
+    assert "EXAMPLE-TEXT" in prompt
+    assert json.dumps(example, indent=2) in prompt
+
+
+def test_cot_prompt_asks_for_reasoning():
+    assert '"reasoning"' in extractor.build_cot_prompt("doc")
+
+
+# ------------------------ example assignment ------------------------
+def test_assign_example_elements_picks_matching_chunk():
+    chunks = [
+        "Configure the default ulimit for containers.",
+        "Do not use insecure registries for images.",
+    ]
+    elements = [
+        {"name": "Registries", "requirements": ["Never allow insecure registries."]},
+        {"name": "Ulimit", "requirements": ["Set the default ulimit."]},
+    ]
+
+    per_chunk = extractor.assign_example_elements(chunks, elements)
+
+    assert per_chunk == [
+        {"elements": [{"name": "Ulimit", "requirements": ["Set the default ulimit."]}]},
+        {"elements": [{"name": "Registries",
+                       "requirements": ["Never allow insecure registries."]}]},
+    ]
+
+
+# --------------------------- PDF / YAML IO ---------------------------
+def test_extract_text_labels_pages(tmp_path):
+    pdf = make_pdf(tmp_path / "doc.pdf", ["first page", "second page"])
+
+    text, n_pages = extractor.extract_text(pdf)
+
+    assert n_pages == 2
+    assert text.startswith("[Page 1]\nfirst page")
+    assert "[Page 2]\nsecond page" in text
+
+
+def test_extract_text_rejects_pdf_without_text(tmp_path):
+    pdf = make_pdf(tmp_path / "blank.pdf", [""])
+
+    with pytest.raises(ValueError, match="no text found"):
+        extractor.extract_text(pdf)
+
+
+def test_load_example_reads_pdf_and_yaml(tmp_path):
+    pdf = make_pdf(tmp_path / "ex.pdf", ["example text"])
+    yml = tmp_path / "ex.yaml"
+    yml.write_text("Ulimit:\n  name: Ulimit\n  requirements:\n  - ' Set it. '\n",
+                   encoding="utf-8")
+
+    text, output = extractor.load_example(pdf, yml)
+
+    assert "example text" in text
+    assert output == {"elements": [{"name": "Ulimit", "requirements": ["Set it."]}]}
+
+
+@pytest.mark.parametrize("content, message", [
+    ("Ulimit:\n  requirements: []\n", "non-empty"),
+    ("- just a list\n", "must map"),
+    ("Ulimit: [unclosed\n", "not valid"),
+])
+def test_load_example_rejects_bad_yaml(tmp_path, content, message):
+    pdf = make_pdf(tmp_path / "ex.pdf", ["example text"])
+    yml = tmp_path / "ex.yaml"
+    yml.write_text(content, encoding="utf-8")
+
+    with pytest.raises(ValueError, match=message):
+        extractor.load_example(pdf, yml)
+
+
+def test_load_example_rejects_wrong_file_types(tmp_path):
+    yml = tmp_path / "ex.yaml"
+    yml.write_text("a: b\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="example PDF"):
+        extractor.load_example(tmp_path / "missing.pdf", yml)
+
+
+def test_dump_llm_outputs(tmp_path):
+    records = [
+        {"llm": "gemma", "prompt": "p1", "prompt_type": "zero-shot", "output": "o1"},
+        {"llm": "gemma", "prompt": "p2", "prompt_type": "zero-shot", "output": "o2"},
+    ]
+
+    out = extractor.dump_llm_outputs(records, tmp_path / "logs" / "out.txt")
+
+    text = out.read_text(encoding="utf-8")
+    assert text.count("*LLM Name*\ngemma") == 2
+    assert "*Prompt Used*\np1" in text and "*LLM Output*\no2" in text
+    assert "=" * 80 in text
+
+
+# ------------------- model calls (with a fake model) -------------------
+def test_extract_retries_after_bad_json(monkeypatch):
+    replies = iter([("{not json", "stop"),
+                    ('{"elements": [{"name": "A", "requirements": ["r"]}]}', "stop")])
+    monkeypatch.setattr(extractor, "_ask", lambda chunk, kwargs, log: next(replies))
+
+    assert extractor._extract("chunk", 0, {}, []) == [{"name": "A", "requirements": ["r"]}]
+
+
+def test_extract_gives_up_after_max_retries(monkeypatch):
+    calls = []
+    monkeypatch.setattr(extractor, "_ask",
+                        lambda chunk, kwargs, log: calls.append(1) or ("{bad", "stop"))
+
+    assert extractor._extract("chunk", 0, {}, []) == []
+    assert len(calls) == extractor.MAX_RETRIES
+
+
+def test_ask_uses_cot_schema_and_logs(monkeypatch):
+    seen = {}
+
+    class FakeLlama:
+        def create_chat_completion(self, **kwargs):
+            seen.update(kwargs)
+            return {"choices": [{"message": {"content": "{}"}, "finish_reason": "stop"}]}
+
+    monkeypatch.setattr(extractor, "_llm", FakeLlama())
+    monkeypatch.setattr(extractor, "_prompt_type", "chain-of-thought")
+    monkeypatch.setattr(extractor, "_backend", "local")
+    log = []
+
+    assert extractor._ask("chunk", {}, log) == ("{}", "stop")
+    assert seen["response_format"]["schema"] is extractor.COT_SCHEMA
+    assert log == [{"prompt": extractor.build_cot_prompt("chunk"), "output": "{}"}]
+
+
+# ----------------------- Hugging Face backend -----------------------
+class FakeInferenceClient:
+    """Stands in for huggingface_hub.InferenceClient: returns canned replies in order."""
+
+    def __init__(self, *replies):
+        self.replies, self.calls = list(replies), []
+
+    def chat_completion(self, **kwargs):
+        self.calls.append(kwargs)
+        reply = self.replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        message = SimpleNamespace(content=reply)
+        return SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason="stop")])
+
+
+@pytest.fixture
+def hf_backend(monkeypatch):
+    monkeypatch.setattr(extractor, "_backend", "hf")
+    monkeypatch.setattr(extractor, "_prompt_type", "zero-shot")
+    monkeypatch.setattr(extractor.time, "sleep", lambda s: None)  # skip retry back-off
+
+    def use(*replies):
+        client = FakeInferenceClient(*replies)
+        monkeypatch.setattr(extractor, "_llm", client)
+        return client
+    return use
+
+
+def test_hf_ask_adds_json_hint_and_logs(hf_backend):
+    client = hf_backend('{"elements": []}')
+    log = []
+
+    assert extractor._ask("chunk", {}, log) == ('{"elements": []}', "stop")
+    prompt = client.calls[0]["messages"][0]["content"]
+    assert prompt.endswith(extractor.JSON_HINT)
+    assert log == [{"prompt": prompt, "output": '{"elements": []}'}]
+
+
+def test_hf_extract_reads_json_wrapped_in_fences(hf_backend):
+    hf_backend('Sure!\n```json\n{"elements": [{"name": "A", "requirements": ["r"]}]}\n```')
+
+    assert extractor._extract("chunk", 0, {}, []) == [{"name": "A", "requirements": ["r"]}]
+
+
+def test_hf_extract_retries_after_api_error(hf_backend):
+    client = hf_backend(RuntimeError("429 Too Many Requests"),
+                        '{"elements": [{"name": "A", "requirements": ["r"]}]}')
+
+    assert extractor._extract("chunk", 0, {}, []) == [{"name": "A", "requirements": ["r"]}]
+    assert len(client.calls) == 2
+
+
+def test_local_extract_does_not_swallow_errors(monkeypatch):
+    monkeypatch.setattr(extractor, "_backend", "local")
+
+    def broken(chunk, kwargs, log):
+        raise RuntimeError("model crashed")
+    monkeypatch.setattr(extractor, "_ask", broken)
+
+    with pytest.raises(RuntimeError, match="model crashed"):
+        extractor._extract("chunk", 0, {}, [])
+
+
+@pytest.mark.parametrize("content, expected", [
+    ('{"elements": []}', {"elements": []}),
+    ('```json\n{"elements": []}\n```', {"elements": []}),
+    ('Here you go: {"elements": [{"name": "A"}]} Hope that helps.', {"elements": [{"name": "A"}]}),
+])
+def test_parse_reply(content, expected):
+    assert extractor.parse_reply(content) == expected
+
+
+def test_parse_reply_rejects_text_without_json():
+    with pytest.raises(json.JSONDecodeError):
+        extractor.parse_reply("no json here")
+
+
+def test_hf_backend_requires_token(monkeypatch):
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+
+    with pytest.raises(SystemExit, match="HF_TOKEN"):
+        extractor.load_tokenizer("hf")
+
+
+# ------------------------------ CLI args ------------------------------
+@pytest.mark.parametrize("argv", [
+    ["--example-pdf", "ex.pdf"],
+    ["--example-pdf", "ex.pdf", "--example-yaml", "ex.yaml"],  # needs --prompt one-shot
+])
+def test_parse_args_rejects_bad_example_flags(monkeypatch, argv):
+    monkeypatch.setattr(sys, "argv", ["extractor.py", *argv])
+
+    with pytest.raises(SystemExit):
+        extractor.parse_args()
+
+
+def test_parse_args_accepts_one_shot_example(monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["extractor.py", "--prompt", "one-shot",
+                                      "--example-pdf", "ex.pdf", "--example-yaml", "ex.yaml"])
+
+    args = extractor.parse_args()
+
+    assert args.prompt == "one-shot"
+    assert args.example_pdf.name == "ex.pdf"
+    assert args.backend == extractor.BACKEND
+
+
+def test_parse_args_hf_backend(monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["extractor.py", "--backend", "hf"])
+
+    args = extractor.parse_args()
+
+    assert args.backend == "hf"
+    assert args.hf_model == extractor.HF_MODEL
+    assert args.max_chunks is None
+    assert args.save is False
+
+
+@pytest.mark.parametrize("argv, expected", [
+    (["my.pdf"], "my.pdf"),                          # positional
+    (["--pdf", "my.pdf"], "my.pdf"),                 # old flag still works
+    ([], str(extractor.PDF_PATH)),                   # neither: config default
+])
+def test_parse_args_pdf(monkeypatch, argv, expected):
+    monkeypatch.setattr(sys, "argv", ["extractor.py", *argv])
+
+    assert str(extractor.parse_args().pdf) == expected
+
+
+def test_parse_args_rejects_pdf_given_twice(monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["extractor.py", "a.pdf", "--pdf", "b.pdf"])
+
+    with pytest.raises(SystemExit):
+        extractor.parse_args()
+
+
+@pytest.mark.parametrize("name", ["missing.pdf", "notes.txt"])
+def test_main_rejects_bad_pdf_before_loading_model(monkeypatch, tmp_path, name):
+    (tmp_path / "notes.txt").write_text("not a pdf", encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["extractor.py", str(tmp_path / name)])
+    monkeypatch.setattr(extractor, "load_tokenizer",
+                        lambda *a: pytest.fail("model loaded before the PDF was checked"))
+
+    with pytest.raises(SystemExit, match="PDF not found"):
+        extractor.main()
+
+
+def test_parse_args_rejects_zero_max_chunks(monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["extractor.py", "--max-chunks", "0"])
+
+    with pytest.raises(SystemExit):
+        extractor.parse_args()
+
+
+# -------------------- main(), end to end with a fake API --------------------
+@pytest.mark.parametrize("save", [True, False])
+def test_main_hf_max_chunks_processes_only_first_chunk(monkeypatch, tmp_path, capsys, save):
+    # Three pages of ~600 characters; counting characters as tokens with 1000-token chunks
+    # splits this into several chunks at page boundaries.
+    lines = "\n".join(f"Ensure setting {i} is configured securely." for i in range(14))
+    pdf = make_pdf(tmp_path / "doc.pdf", [lines, lines, lines])
+    out_dir = tmp_path / "out"
+    client = FakeInferenceClient(
+        '{"elements": [{"name": "Setting", "requirements": ["Configure it securely."]}]}')
+
+    def fake_init_worker(model_ref, prompt_type, n_ctx, backend):
+        extractor._llm, extractor._prompt_type, extractor._backend = client, prompt_type, backend
+
+    monkeypatch.setattr(extractor, "load_tokenizer", lambda backend, model: (model, "fake", len))
+    monkeypatch.setattr(extractor, "init_worker", fake_init_worker)
+    monkeypatch.setattr(extractor, "CHUNK_TOKENS", 1000)
+    monkeypatch.setattr(extractor, "OUTPUT_DIR", out_dir)
+    for name in ("_llm", "_prompt_type", "_backend"):  # restore what fake_init_worker sets
+        monkeypatch.setattr(extractor, name, getattr(extractor, name))
+    monkeypatch.setattr(sys, "argv", ["extractor.py", str(pdf), "--backend", "hf",
+                                      "--max-chunks", "1", *(["--save"] if save else [])])
+
+    extractor.main()
+
+    assert len(client.calls) == 1
+    assert "[Page 1]" in client.calls[0]["messages"][0]["content"]
+    assert json.loads(capsys.readouterr().out) == {
+        "Setting": {"name": "Setting", "requirements": ["Configure it securely."]}
+    }
+    if save:
+        kdes = out_dir / "doc-zero-shot-1chunk-kdes.yaml"
+        assert "Configure it securely." in kdes.read_text(encoding="utf-8")
+        assert (out_dir / "doc-zero-shot-1chunk-llm-outputs.txt").is_file()
+    else:
+        assert not out_dir.exists()

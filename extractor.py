@@ -1,17 +1,29 @@
-"""Extract elements and their requirements from a large PDF with Gemma 3 (GGUF).
-Chunks are processed in parallel: each worker process loads its own copy of the model
-(a llama.cpp model can't serve two requests at once, so threads sharing one won't help).
+"""Extract elements and their requirements from a large PDF with Gemma 3.
 LangChain is used only for chunking (RecursiveCharacterTextSplitter).
 
+Backends (--backend):
+    local  (default) Gemma 3 1B as a GGUF file, run on this machine with llama.cpp.
+           Chunks are processed in parallel: each worker process loads its own copy of the
+           model (a llama.cpp model can't serve two requests at once).
+    hf     The same model (google/gemma-3-1b-it) through the Hugging Face Inference API, so
+           no GPU or model download is needed. Requires a Hugging Face API token in the
+           HF_TOKEN environment variable, from an account that has accepted the Gemma
+           license on https://huggingface.co/google/gemma-3-1b-it. On GitHub Actions, run
+           the "Extractor" workflow by hand; it asks for the token when you start it.
+
 Setup:
-    pip install llama-cpp-python huggingface-hub pymupdf langchain-text-splitters
+    pip install pymupdf langchain-text-splitters huggingface-hub tokenizers
+    pip install llama-cpp-python                         # local backend only
 
 Usage:
     Fill in the CONFIG section below, then run:
-    python extractor.py                                  # uses PDF_PATH / PROMPT_TYPE
-    python extractor.py --prompt one-shot
-    python extractor.py --prompt chain-of-thought --pdf Documents/docker-cis-v1.pdf
-    python extractor.py --prompt one-shot --example-pdf ex.pdf --example-yaml ex.yaml
+    python extractor.py Documents/docker-cis-v1.pdf     # PDF to extract from
+    python extractor.py                                  # no PDF given: uses PDF_PATH
+    python extractor.py my.pdf --prompt one-shot --save  # also write files to OUTPUT_DIR
+    python extractor.py my.pdf --prompt chain-of-thought
+    python extractor.py my.pdf --prompt one-shot --example-pdf ex.pdf --example-yaml ex.yaml
+    HF_TOKEN=hf_... python extractor.py my.pdf --backend hf
+    python extractor.py my.pdf --backend hf --max-chunks 1   # quick check: first chunk only
 
 One-shot example (--example-pdf + --example-yaml; otherwise a built-in example is used):
     The PDF is the example input: keep it short (a page or two). Its text has to fit in the
@@ -28,10 +40,10 @@ Prompt types:
     chain-of-thought  model writes brief step-by-step reasoning in a "reasoning" field
                       before the "elements" list; the reasoning is discarded afterwards
 
-Every LLM call (prompt + raw reply) is also logged to
+With --save, every LLM call (prompt + raw reply) is also logged to
 OUTPUT_DIR/<pdf name>-<prompt type>-llm-outputs.txt by dump_llm_outputs().
 
-Output (printed and saved to OUTPUT_DIR/<pdf name>-<prompt type>-kdes.yaml):
+Output (printed; with --save also saved to OUTPUT_DIR/<pdf name>-<prompt type>-kdes.yaml):
     {
       "Element name": {
         "name": "Element name",
@@ -40,22 +52,30 @@ Output (printed and saved to OUTPUT_DIR/<pdf name>-<prompt type>-kdes.yaml):
       ...
     }
 """
-import argparse, json, math, re, yaml, sys
+import argparse, json, math, os, re, time, yaml, sys
 import multiprocessing as mp
+from multiprocessing.pool import ThreadPool
 from pathlib import Path
 
 import pymupdf as fitz
 from langchain_text_splitters import RecursiveCharacterTextSplitter
-from llama_cpp import Llama
+
+# llama_cpp (local backend) and huggingface_hub / tokenizers (hf backend) are imported only
+# when that backend is used, so neither has to be installed to use the other.
 
 # ============================ CONFIG ============================
 PDF_PATH = Path("Documents/docker-cis-v2.pdf")
 QUESTION = "List every element and the requirements for each one."
 PROMPT_TYPE = "zero-shot"            # "zero-shot" | "one-shot" | "chain-of-thought"
-OUTPUT_DIR = Path("Extractor_Outputs")   # set to None to skip saving
+BACKEND = "local"                    # "local" (llama.cpp) | "hf" (Hugging Face Inference API)
+OUTPUT_DIR = Path("Extractor_Outputs")   # where --save writes the YAML and the LLM log
 
-REPO = "unsloth/gemma-3-1b-it-GGUF"
+REPO = "unsloth/gemma-3-1b-it-GGUF"  # local backend: GGUF build of the model
 FILE = "*BF16.gguf"
+HF_MODEL = "google/gemma-3-1b-it"    # hf backend: the same model on the Hugging Face Hub
+HF_PROVIDER = "auto"                 # Inference Provider to route to ("auto" = first available)
+HF_WORKERS = 3                       # concurrent API requests (keep low to avoid rate limits)
+HF_TIMEOUT = 300                     # seconds per API request
 ANSWER_TOKENS = 4000
 CHUNK_TOKENS = 8000
 CHUNK_OVERLAP = 800
@@ -246,16 +266,31 @@ PROMPT_BUILDERS = {
     "chain-of-thought": build_cot_prompt,
 }
 
+# llama.cpp enforces the JSON schema while generating; the Inference API can't be relied on
+# to, so the hf backend states the expected shape in the prompt instead.
+JSON_HINT = ('Reply with JSON only, no other text, in this shape: '
+             '{"elements": [{"name": "...", "requirements": ["...", "..."]}]}')
+COT_JSON_HINT = ('Reply with JSON only, no other text, in this shape: '
+                 '{"reasoning": "...", "elements": [{"name": "...", "requirements": ["..."]}]}')
+
 # --------------------------- worker side ---------------------------
-_llm = None          # one model per worker process
+_llm = None          # local: one llama.cpp model per worker process; hf: an InferenceClient
 _prompt_type = None  # set per worker: globals aren't inherited under "spawn"
+_backend = "local"
 
 
-def init_worker(model_path, prompt_type, n_ctx):
-    global _llm, _prompt_type
-    _prompt_type = prompt_type
+def init_worker(model_ref, prompt_type, n_ctx, backend="local"):
+    """model_ref is the GGUF file path (local) or the Hub model id (hf)."""
+    global _llm, _prompt_type, _backend
+    _prompt_type, _backend = prompt_type, backend
+    if backend == "hf":
+        from huggingface_hub import InferenceClient
+        _llm = InferenceClient(model=model_ref, provider=HF_PROVIDER,
+                               token=os.environ.get("HF_TOKEN"), timeout=HF_TIMEOUT)
+        return
+    from llama_cpp import Llama
     _llm = Llama(
-        model_path=model_path,
+        model_path=model_ref,
         n_ctx=n_ctx,
         n_gpu_layers=-1,
         flash_attn=True,
@@ -268,24 +303,59 @@ def init_worker(model_path, prompt_type, n_ctx):
 def _ask(chunk, prompt_kwargs, log):
     """One model call. Appends {"prompt", "output"} to `log` so every call can be dumped later."""
     prompt = PROMPT_BUILDERS[_prompt_type](chunk, **prompt_kwargs)
-    schema = COT_SCHEMA if _prompt_type == "chain-of-thought" else SCHEMA
-    r = _llm.create_chat_completion(
-        messages=[{"role": "user", "content": prompt}],
-        response_format={"type": "json_object", "schema": schema},
-        temperature=0.2,
-        repeat_penalty=1.15,      # discourages the repetition loops
-        max_tokens=ANSWER_TOKENS,
-    )
-    choice = r["choices"][0]
-    log.append({"prompt": prompt, "output": choice["message"]["content"]})
-    return choice["message"]["content"], choice["finish_reason"]
+    cot = _prompt_type == "chain-of-thought"
+    if _backend == "hf":
+        prompt += "\n" + (COT_JSON_HINT if cot else JSON_HINT)
+        r = _llm.chat_completion(
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0.2,
+            max_tokens=ANSWER_TOKENS,
+        )
+        choice = r.choices[0]
+        content, reason = choice.message.content or "", choice.finish_reason
+    else:
+        r = _llm.create_chat_completion(
+            messages=[{"role": "user", "content": prompt}],
+            response_format={"type": "json_object", "schema": COT_SCHEMA if cot else SCHEMA},
+            temperature=0.2,
+            repeat_penalty=1.15,      # discourages the repetition loops
+            max_tokens=ANSWER_TOKENS,
+        )
+        choice = r["choices"][0]
+        content, reason = choice["message"]["content"], choice["finish_reason"]
+    log.append({"prompt": prompt, "output": content})
+    return content, reason
+
+
+def parse_reply(content):
+    """Parse the model's JSON reply. Without a schema-constrained decoder (hf backend) the
+    model may wrap the JSON in ```json fences or add a sentence around it, so fall back to
+    the outermost {...}. Raises json.JSONDecodeError if no JSON object can be found."""
+    try:
+        return json.loads(content)
+    except json.JSONDecodeError:
+        start, end = content.find("{"), content.rfind("}")
+        if start == -1 or end <= start:
+            raise
+        return json.loads(content[start:end + 1])
 
 
 def _extract(chunk, idx, prompt_kwargs, log, depth=0):
     for attempt in range(1, MAX_RETRIES + 1):
-        content, reason = _ask(chunk, prompt_kwargs, log)
         try:
-            return json.loads(content).get("elements", [])
+            content, reason = _ask(chunk, prompt_kwargs, log)
+        except Exception as err:
+            if _backend != "hf":
+                raise
+            # Network errors, rate limits (429) and cold starts (503): wait and retry.
+            print(f"Warning: chunk {idx + 1} API request failed (attempt {attempt}): {err}",
+                  file=sys.stderr)
+            time.sleep(min(2 ** attempt, 60))
+            continue
+        try:
+            data = parse_reply(content)
+            elements = data.get("elements", []) if isinstance(data, dict) else []
+            return [el for el in elements if isinstance(el, dict)]
         except json.JSONDecodeError:
             print(f"Warning: chunk {idx + 1} incomplete JSON "
                   f"(finish_reason={reason}, attempt {attempt}).", file=sys.stderr)
@@ -315,12 +385,13 @@ def extract_text(path):
     return "\n\n".join(pages), len(pages)
 
 
-def split_text(tok, text, chunk_tokens=CHUNK_TOKENS):
-    """Split into chunks measured in Gemma tokens, preferring page, then paragraph boundaries."""
+def split_text(n_tokens, text, chunk_tokens=CHUNK_TOKENS):
+    """Split into chunks measured in Gemma tokens, preferring page, then paragraph boundaries.
+    n_tokens(str) -> int counts tokens with the model's tokenizer."""
     splitter = RecursiveCharacterTextSplitter(
         chunk_size=chunk_tokens,
         chunk_overlap=min(CHUNK_OVERLAP, chunk_tokens // 10),
-        length_function=lambda t: len(tok.tokenize(t.encode("utf-8"), add_bos=False)),
+        length_function=n_tokens,
         separators=["\n\n[Page ", "\n\n", "\n", ". ", " ", ""],
         keep_separator="start",
     )
@@ -369,29 +440,75 @@ def merge(results):
 
 def parse_args():
     p = argparse.ArgumentParser(description="Extract key data elements from a PDF with Gemma 3.")
-    p.add_argument("--pdf", type=Path, default=PDF_PATH, help=f"input PDF (default: {PDF_PATH})")
+    p.add_argument("pdf", nargs="?", type=Path, help=f"input PDF (default: {PDF_PATH})")
+    p.add_argument("--pdf", dest="pdf_flag", type=Path, metavar="PDF",
+                   help="same as the positional PDF argument (kept for older commands)")
     p.add_argument("--prompt", choices=PROMPT_BUILDERS, default=PROMPT_TYPE,
                    help=f"prompting strategy (default: {PROMPT_TYPE})")
     p.add_argument("--example-pdf", type=Path,
                    help="one-shot example input PDF (use with --example-yaml)")
     p.add_argument("--example-yaml", type=Path,
                    help="expected output YAML for --example-pdf, in this script's output format")
+    p.add_argument("--backend", choices=("local", "hf"), default=BACKEND,
+                   help="local = llama.cpp on this machine; hf = Hugging Face Inference API, "
+                        f"needs HF_TOKEN set (default: {BACKEND})")
+    p.add_argument("--max-chunks", type=int, metavar="N",
+                   help="only process the first N chunks, for a quick check (e.g. on CI). "
+                        "Output files get an '-Nchunk(s)' suffix so they don't overwrite a "
+                        "full run's results")
+    p.add_argument("--save", action="store_true",
+                   help=f"also write the result YAML and the LLM log to {OUTPUT_DIR} "
+                        "(default: only print the result to the console)")
+    p.add_argument("--hf-model", default=HF_MODEL,
+                   help=f"Hub model id for --backend hf (default: {HF_MODEL})")
     args = p.parse_args()
+    if args.pdf and args.pdf_flag:
+        p.error("give the PDF either as an argument or with --pdf, not both")
+    args.pdf = args.pdf or args.pdf_flag or PDF_PATH
     if bool(args.example_pdf) != bool(args.example_yaml):
         p.error("--example-pdf and --example-yaml must be given together")
+    if args.max_chunks is not None and args.max_chunks < 1:
+        p.error("--max-chunks must be at least 1")
     if args.example_pdf and args.prompt != "one-shot":
         p.error("--example-pdf/--example-yaml can only be used with --prompt one-shot")
     return args
 
 
-def main():
-    args = parse_args()
-    pdf_path, prompt_type = args.pdf, args.prompt
+def load_tokenizer(backend, hf_model=HF_MODEL):
+    """Returns (model_ref, llm_name, n_tokens): what init_worker loads, the name written to
+    the LLM log, and a function counting the model's tokens in a string."""
+    if backend == "hf":
+        token = os.environ.get("HF_TOKEN")
+        if not token:
+            sys.exit("Error: --backend hf needs a Hugging Face API token in the HF_TOKEN "
+                     "environment variable (on GitHub Actions: enter it when starting the Extractor "
+                     "workflow).")
+        from huggingface_hub import hf_hub_download
+        from tokenizers import Tokenizer
+        try:
+            # Also checks the token early: Gemma is gated, so this fails without access.
+            tok = Tokenizer.from_file(hf_hub_download(hf_model, "tokenizer.json", token=token))
+        except Exception as err:
+            sys.exit(f"Error: could not download the {hf_model} tokenizer ({err}). Check that "
+                     "HF_TOKEN is valid and that its account has accepted the model's license "
+                     f"at https://huggingface.co/{hf_model}.")
+        n_tokens = lambda s: len(tok.encode(s, add_special_tokens=False).ids)
+        return hf_model, f"{hf_model} (Hugging Face Inference API)", n_tokens
 
+    from llama_cpp import Llama
     # Tokenizer only (no weights on the GPU): downloads the file once and gives its path.
     tok = Llama.from_pretrained(repo_id=REPO, filename=FILE, vocab_only=True, verbose=False)
-    model_path = tok.model_path
     n_tokens = lambda s: len(tok.tokenize(s.encode("utf-8"), add_bos=False))
+    return tok.model_path, f"{REPO} ({Path(tok.model_path).name})", n_tokens
+
+
+def main():
+    args = parse_args()
+    pdf_path, prompt_type, backend = args.pdf.expanduser(), args.prompt, args.backend
+    # Check before downloading the model/tokenizer, which can take a while.
+    if not pdf_path.is_file() or pdf_path.suffix.lower() != ".pdf":
+        sys.exit(f"Error: PDF not found or not a .pdf file: {pdf_path}")
+    model_ref, llm_name, n_tokens = load_tokenizer(backend, args.hf_model)
 
     # One-shot with an example PDF: chunk the example the same way as the document and
     # give each example chunk only the part of the example YAML it covers.
@@ -402,7 +519,7 @@ def main():
         except ValueError as err:
             sys.exit(f"Error: {err}")
         ex_chunks = ([ex_text] if n_tokens(ex_text) <= EXAMPLE_CHUNK_TOKENS
-                     else split_text(tok, ex_text, EXAMPLE_CHUNK_TOKENS))
+                     else split_text(n_tokens, ex_text, EXAMPLE_CHUNK_TOKENS))
         ex_answers = assign_example_elements(ex_chunks, ex_output["elements"])
         example_kwargs = [{"example_text": c, "example_output": a}
                           for c, a in zip(ex_chunks, ex_answers)]
@@ -426,10 +543,15 @@ def main():
     except ValueError as err:
         sys.exit(f"Error: {err}")
     total = n_tokens(text)
-    print(f"Document: {n_pages} pages, ~{total:,} tokens. Prompt: {prompt_type}", file=sys.stderr)
+    print(f"Document: {n_pages} pages, ~{total:,} tokens. Prompt: {prompt_type}. "
+          f"Backend: {backend}", file=sys.stderr)
 
-    chunks = [text] if total <= chunk_tokens else split_text(tok, text, chunk_tokens)
-    workers = min(WORKERS, len(chunks))
+    chunks = [text] if total <= chunk_tokens else split_text(n_tokens, text, chunk_tokens)
+    if args.max_chunks and len(chunks) > args.max_chunks:
+        print(f"--max-chunks {args.max_chunks}: processing {args.max_chunks} of "
+              f"{len(chunks)} chunks.", file=sys.stderr)
+        chunks = chunks[:args.max_chunks]
+    workers = min(HF_WORKERS if backend == "hf" else WORKERS, len(chunks))
     print(f"{len(chunks)} chunk(s) across {workers} worker(s).", file=sys.stderr)
 
     # Pair each document chunk with the example chunk at the same relative position, so
@@ -438,10 +560,12 @@ def main():
     pick = lambda i: example_kwargs[round(i * (n_ex - 1) / max(len(chunks) - 1, 1))]
     jobs = [(i, c, pick(i)) for i, c in enumerate(chunks)]
 
-    # "spawn" is required: CUDA can't be shared with forked child processes.
-    ctx = mp.get_context("spawn")
+    # local: one process per model copy; "spawn" is required since CUDA can't be shared with
+    # forked child processes. hf: the work is waiting on HTTP requests, so threads will do.
+    pool_cls = ThreadPool if backend == "hf" else mp.get_context("spawn").Pool
+    initargs = (model_ref, prompt_type, n_ctx, backend)
     results, logs = {}, {}
-    with ctx.Pool(workers, initializer=init_worker, initargs=(model_path, prompt_type, n_ctx)) as pool:
+    with pool_cls(workers, initializer=init_worker, initargs=initargs) as pool:
         for idx, elements, log in pool.imap_unordered(extract_elements, jobs):
             results[idx], logs[idx] = elements, log
             print(f"Finished {len(results)}/{len(chunks)} (chunk {idx + 1})", file=sys.stderr)
@@ -450,13 +574,15 @@ def main():
     found = [el for i in sorted(results) for el in results[i]]
     result = merge(found)
 
-    llm_name = f"{REPO} ({Path(model_path).name})"
-    records = [{"llm": llm_name, "prompt_type": prompt_type, **call}
+    records =[{"llm": llm_name, "prompt_type": prompt_type, **call}
                for i in sorted(logs) for call in logs[i]]
 
     print(json.dumps(result, indent=2, ensure_ascii=False))
-    if OUTPUT_DIR:
-        stem = Path(OUTPUT_DIR).expanduser() / f"{pdf_path.stem}-{prompt_type}"
+    if args.save and OUTPUT_DIR:
+        name = f"{pdf_path.stem}-{prompt_type}"
+        if args.max_chunks:  # partial run: don't overwrite a full run's results
+            name += f"-{args.max_chunks}chunk" + ("s" if args.max_chunks > 1 else "")
+        stem = Path(OUTPUT_DIR).expanduser() / name
         out_path = stem.with_name(stem.name + "-kdes.yaml")
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(
