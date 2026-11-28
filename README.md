@@ -8,6 +8,10 @@
 
 # Usage
 
+## Dockerfiles ZIP
+
+Make sure that dockerfiles.zip is in the same directory as all the code (and still zipped) since the code will extract the files into a folder that it will call for task 3.
+
 ## Venv
 
 To install our packages with pip, we recommend installing and running from a python  virtual environment
@@ -73,10 +77,10 @@ Insecure Registries:
 
 The model can run in two ways (the "backend"):
 
-| Backend             | What runs the model                                                                                                                                                                                   | Needs                                                                                                                                                                                                             |
-| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `hf` (default)    | The [Hugging Face Inference API](https://huggingface.co/docs/inference-providers), with the original `google/gemma-3-1b-it`                                                                          | A Hugging Face API token (in the `HF_TOKEN` environment variable, or typed in when asked), from an account that has accepted the Gemma license on the [model page](https://huggingface.co/google/gemma-3-1b-it). No GPU or model download. |
-| `local`           | [llama.cpp](https://github.com/abetlen/llama-cpp-python) on your machine, using the GGUF build of the model ([`unsloth/gemma-3-1b-it-GGUF`](https://huggingface.co/unsloth/gemma-3-1b-it-GGUF), BF16) | `llama-cpp-python`. The model (~2 GB) downloads on the first run. A GPU is recommended.                                                                                                                         |
+| Backend          | What runs the model                                                                                                                                                                                   | Needs                                                                                                                                                                                                                                       |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `hf` (default) | The [Hugging Face Inference API](https://huggingface.co/docs/inference-providers), with the original `google/gemma-3-1b-it`                                                                          | A Hugging Face API token (in the `HF_TOKEN` environment variable, or typed in when asked), from an account that has accepted the Gemma license on the [model page](https://huggingface.co/google/gemma-3-1b-it). No GPU or model download. |
+| `local`        | [llama.cpp](https://github.com/abetlen/llama-cpp-python) on your machine, using the GGUF build of the model ([`unsloth/gemma-3-1b-it-GGUF`](https://huggingface.co/unsloth/gemma-3-1b-it-GGUF), BF16) | `llama-cpp-python`. The model (~2 GB) downloads on the first run. A GPU is recommended.                                                                                                                                                   |
 
 ## Usage
 
@@ -237,9 +241,9 @@ python executor.py <file_name_diff.txt> <file_req_diff.txt> <output.csv>
 
 This function takes in the differences files generated from task 2 Comparator and generates a rule set from Hadolint based on the differences which is used to filter Dockerfiles ran on Hadolint, after which a CSV file of the data is generated.
 
-It starts by taking in two of the differences files generated from task 2, one for name differences and another for requirements, the function ``read_txt()`` will then take a difference file and transform it into a dictionary for easier parsing. 
+It starts by taking in two of the differences files generated from task 2, one for name differences and another for requirements, the function ``read_txt()`` will then take a difference file and transform it into a dictionary for easier parsing.
 
-The next function ``find_diff()``will filter for keywords between the two files based on the rules in Hadolint, the rules were manually derived by looking at the rules on Github and looking for descriptions related to Dockerfiles, after which a file of the rules are generated. 
+The next function ``find_diff()``will filter for keywords between the two files based on the rules in Hadolint, the rules were manually derived by looking at the rules on Github and looking for descriptions related to Dockerfiles, after which a file of the rules are generated.
 
 The next function ``exec_hadolint()``will take the Dockerfiles and run Hadolint on them, for our implementation we decide to run through all of the files and filter at the end based on the rules and to save time on having to run through the ~400,000 Dockerfiles we save the dataframe (into hadolint_results.parquet) after running through all of them, since the data itself never changes, just what we filter from it.
 
