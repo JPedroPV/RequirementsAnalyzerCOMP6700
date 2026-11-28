@@ -3,7 +3,7 @@ channels:
   - conda-forge
   - pytorch
 dependencies:
-  - python=3.11
+  - python=3.12
   - pyyaml
   - pymupdf
   - langchain-text-splitters

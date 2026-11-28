@@ -44,16 +44,12 @@ def get_element_requirements(entries):
 				requirements.update("{},{}".format(entry["name"], req) for req in reqs)
 	return requirements
 
-def main(file_one, file_two, name_out, req_out):
+def write_name_diffs(file_one, file_two, name_out):
 	entries1, entries2 = get_yamls(file_one, file_two)
 	first_names = get_element_names(entries1)
 	second_names = get_element_names(entries2)
-	first_requirements = get_element_requirements(entries1)
-	second_requirements = get_element_requirements(entries2)
 	only_first_names = sorted(first_names - second_names)
 	only_second_names = sorted(second_names - first_names)
-	only_first_reqs = sorted(first_requirements - second_requirements)
-	only_second_reqs = sorted(second_requirements - first_requirements)
 
 	if only_first_names or only_second_names:
 		if only_first_names:
@@ -71,7 +67,13 @@ def main(file_one, file_two, name_out, req_out):
 	with Path(name_out).open("w", encoding="utf-8") as f:
 		f.write("\n".join(lines_names) + "\n")
 
-	# Compare requirements and write differences to the output file
+def write_requirement_diffs(file_one, file_two, req_out):
+	entries1, entries2 = get_yamls(file_one, file_two)
+	first_requirements = get_element_requirements(entries1)
+	second_requirements = get_element_requirements(entries2)
+	only_first_reqs = sorted(first_requirements - second_requirements)
+	only_second_reqs = sorted(second_requirements - first_requirements)
+
 	if only_first_reqs or only_second_reqs:
 		if only_first_reqs:
 			lines_reqs = [f"Requirements only in {file_one}:"]
@@ -88,9 +90,12 @@ def main(file_one, file_two, name_out, req_out):
 	with Path(req_out).open("w", encoding="utf-8") as f:
 		f.write("\n".join(lines_reqs) + "\n")
 
+def main(file_one, file_two, name_out, req_out):
+	write_name_diffs(file_one, file_two, name_out)
+	write_requirement_diffs(file_one, file_two, req_out)
 
 if __name__ == "__main__":
 	if len(sys.argv) != 5:
-		sys.exit("Usage: comparator.py <file1.yaml> <file2.yaml> <name_diff_txt> <req_diff_txt>")
+		sys.exit("Usage: comparator.py <file1.yaml> <file2.yaml> <name_diff.txt> <req_diff.txt>")
 	FILE_ONE, FILE_TWO, NAME_OUT, REQ_OUT = sys.argv[1:5]
 	main(FILE_ONE, FILE_TWO, NAME_OUT, REQ_OUT)
