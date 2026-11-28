@@ -81,10 +81,28 @@ The model can run in two ways (the "backend"):
 ## Usage
 
 ```Shell
-python extractor.py [PDF] [--prompt TYPE] [--backend local|hf] [--save] [--max-chunks N]
+python extractor.py [PDF_1 [PDF_2]] [--prompt TYPE] [--backend local|hf] [--save] [--max-chunks N]
+```
+
+Give one PDF, or two (for example two versions of a document to compare in Task 2):
+
+```Shell
+python extractor.py Documents/docker-cis-v0.pdf Documents/docker-cis-v1.pdf --save
 ```
 
 If no PDF is given, `PDF_PATH` from the CONFIG section at the top of `extractor.py` is used (`Documents/docker-cis-v2.pdf`). By default the result is only printed to the console; add `--save` to also write files (see [Saving the output](#saving-the-output)).
+
+### From Python
+
+`extractor.main(input_file_1, input_file_2)` takes the same options as keyword arguments (`prompt_type`, `backend`, `save`, `max_chunks`, `example_pdf`, `example_yaml`, `hf_model`) and returns one result per input file, with `.pdf`, `.kdes` (the extracted dictionary) and `.yaml_path` (the saved YAML, or `None` without `save=True`):
+
+```python
+import extractor, comparator
+
+first, second = extractor.main("Documents/docker-cis-v0.pdf", "Documents/docker-cis-v1.pdf",
+                               prompt_type="zero-shot", save=True)
+comparator.main(first.yaml_path, second.yaml_path, "names.txt", "requirements.txt")
+```
 
 ### Zero-shot
 

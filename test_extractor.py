@@ -41,6 +41,46 @@ def test_merge_skips_blank_names_and_requirements():
     assert result == {"Daemon": {"name": "Daemon", "requirements": ["Run rootless."]}}
 
 
+def test_merge_drops_prompt_echoes():
+    # Real echoes from earlier zero-shot runs on the CIS PDFs.
+    result = extractor.merge([
+        {"name": "List every element and the requirements for each one",
+         "requirements": ["Task: List every element and the requirements for each one"]},
+        {"name": "Elements", "requirements": ["List every element"]},
+        {"name": "Docker Build", "requirements": ["use only this text"]},
+        {"name": "Administrative Privileges",
+         "requirements": ["List every element and the requirements for each one",
+                          "Run commands with administrative privileges."]},
+        {"name": "Rules", "requirements": [
+            "Copy requirements faithfully and keep each one short. List each element once and "
+            "never repeat a requirement. If the text contains no elements, return "
+            "{'elements': []}'"]},
+    ])
+
+    assert result == {
+        "Docker Build": {"name": "Docker Build", "requirements": []},
+        "Administrative Privileges": {"name": "Administrative Privileges",
+                                      "requirements": ["Run commands with administrative privileges."]},
+        "Rules": {"name": "Rules", "requirements": []},
+    }
+
+
+@pytest.mark.parametrize("text", [
+    # Real CIS text that mentions "elements" / "the text" without being an instruction.
+    "Audit records capture source addresses, destination addresses, and other useful elements.",
+    "Bold or Cautions (usually just the word itself and the rest of the text normal).",
+    "Ensure daemon.json file ownership is set to root:root",
+])
+def test_prompt_echo_keeps_document_text(text):
+    assert not extractor.is_prompt_echo(text)
+
+
+def test_merge_accepts_requirements_as_a_string():
+    result = extractor.merge([{"name": "Daemon", "requirements": "Run rootless."}])
+
+    assert result == {"Daemon": {"name": "Daemon", "requirements": ["Run rootless."]}}
+
+
 # ----------------------------- prompts -----------------------------
 @pytest.mark.parametrize("prompt_type", list(extractor.PROMPT_BUILDERS))
 def test_prompts_include_chunk_and_rules(prompt_type):
@@ -306,32 +346,46 @@ def test_parse_args_hf_backend(monkeypatch):
 
 
 @pytest.mark.parametrize("argv, expected", [
-    (["my.pdf"], "my.pdf"),                          # positional
-    (["--pdf", "my.pdf"], "my.pdf"),                 # old flag still works
-    ([], str(extractor.PDF_PATH)),                   # neither: config default
+    (["my.pdf"], ["my.pdf"]),                         # positional
+    (["v0.pdf", "v1.pdf"], ["v0.pdf", "v1.pdf"]),     # two PDFs
+    (["v0.pdf", "--backend", "hf", "v1.pdf"], ["v0.pdf", "v1.pdf"]),  # options in between
+    (["--pdf", "my.pdf"], ["my.pdf"]),                # old flag still works
+    ([], []),                                         # neither: main() uses PDF_PATH
 ])
-def test_parse_args_pdf(monkeypatch, argv, expected):
+def test_parse_args_pdfs(monkeypatch, argv, expected):
     monkeypatch.setattr(sys, "argv", ["extractor.py", *argv])
 
-    assert str(extractor.parse_args().pdf) == expected
+    assert [str(p) for p in extractor.parse_args().pdfs] == expected
 
 
-def test_parse_args_rejects_pdf_given_twice(monkeypatch):
-    monkeypatch.setattr(sys, "argv", ["extractor.py", "a.pdf", "--pdf", "b.pdf"])
+@pytest.mark.parametrize("argv", [
+    ["a.pdf", "--pdf", "b.pdf"],                      # PDF given both ways
+    ["a.pdf", "b.pdf", "c.pdf"],                      # more than two
+])
+def test_parse_args_rejects_bad_pdf_arguments(monkeypatch, argv):
+    monkeypatch.setattr(sys, "argv", ["extractor.py", *argv])
 
     with pytest.raises(SystemExit):
         extractor.parse_args()
 
 
-@pytest.mark.parametrize("name", ["missing.pdf", "notes.txt"])
-def test_main_rejects_bad_pdf_before_loading_model(monkeypatch, tmp_path, name):
+@pytest.mark.parametrize("second", [None, "missing.pdf", "notes.txt"])
+def test_main_rejects_bad_pdf_before_loading_model(monkeypatch, tmp_path, second):
     (tmp_path / "notes.txt").write_text("not a pdf", encoding="utf-8")
-    monkeypatch.setattr(sys, "argv", ["extractor.py", str(tmp_path / name)])
+    first = make_pdf(tmp_path / "ok.pdf", ["text"]) if second else tmp_path / "missing.pdf"
     monkeypatch.setattr(extractor, "load_tokenizer",
                         lambda *a: pytest.fail("model loaded before the PDF was checked"))
 
     with pytest.raises(SystemExit, match="PDF not found"):
-        extractor.main()
+        extractor.main(first, tmp_path / second if second else None)
+
+
+def test_main_checks_options(monkeypatch):
+    monkeypatch.setattr(extractor, "load_tokenizer",
+                        lambda *a: pytest.fail("model loaded before the options were checked"))
+
+    with pytest.raises(SystemExit, match="given together"):
+        extractor.main(prompt_type="one-shot", example_pdf="ex.pdf")
 
 
 def test_parse_args_rejects_zero_max_chunks(monkeypatch):
@@ -342,38 +396,79 @@ def test_parse_args_rejects_zero_max_chunks(monkeypatch):
 
 
 # -------------------- main(), end to end with a fake API --------------------
-@pytest.mark.parametrize("save", [True, False])
-def test_main_hf_max_chunks_processes_only_first_chunk(monkeypatch, tmp_path, capsys, save):
-    # Three pages of ~600 characters; counting characters as tokens with 1000-token chunks
-    # splits this into several chunks at page boundaries.
-    lines = "\n".join(f"Ensure setting {i} is configured securely." for i in range(14))
-    pdf = make_pdf(tmp_path / "doc.pdf", [lines, lines, lines])
-    out_dir = tmp_path / "out"
-    client = FakeInferenceClient(
-        '{"elements": [{"name": "Setting", "requirements": ["Configure it securely."]}]}')
+class FakeDocClient:
+    """Fake InferenceClient that answers based on which document's text is in the prompt,
+    so results don't depend on which worker thread handles which chunk."""
+
+    def __init__(self):
+        self.calls = []
+
+    def chat_completion(self, **kwargs):
+        self.calls.append(kwargs)
+        name = "Alpha" if "alpha" in kwargs["messages"][0]["content"] else "Beta"
+        reply = json.dumps({"elements": [{"name": name, "requirements": [f"Secure {name}."]}]})
+        message = SimpleNamespace(content=reply)
+        return SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason="stop")])
+
+
+@pytest.fixture
+def fake_pipeline(monkeypatch, tmp_path):
+    """Runs main() with the hf backend against FakeDocClient, counting characters as tokens.
+    Returns (client, make_doc, out_dir); make_doc(name, word) makes a 3-page PDF that splits
+    into several 1000-token chunks at page boundaries."""
+    client = FakeDocClient()
 
     def fake_init_worker(model_ref, prompt_type, n_ctx, backend):
         extractor._llm, extractor._prompt_type, extractor._backend = client, prompt_type, backend
 
+    for name in ("_llm", "_prompt_type", "_backend"):  # restore what fake_init_worker sets
+        monkeypatch.setattr(extractor, name, getattr(extractor, name))
     monkeypatch.setattr(extractor, "load_tokenizer", lambda backend, model: (model, "fake", len))
     monkeypatch.setattr(extractor, "init_worker", fake_init_worker)
     monkeypatch.setattr(extractor, "CHUNK_TOKENS", 1000)
+    out_dir = tmp_path / "out"
     monkeypatch.setattr(extractor, "OUTPUT_DIR", out_dir)
-    for name in ("_llm", "_prompt_type", "_backend"):  # restore what fake_init_worker sets
-        monkeypatch.setattr(extractor, name, getattr(extractor, name))
-    monkeypatch.setattr(sys, "argv", ["extractor.py", str(pdf), "--backend", "hf",
-                                      "--max-chunks", "1", *(["--save"] if save else [])])
 
-    extractor.main()
+    def make_doc(name, word):
+        lines = "\n".join(f"Ensure {word} setting {i} is configured securely." for i in range(14))
+        return make_pdf(tmp_path / name, [lines, lines, lines])
+    return client, make_doc, out_dir
+
+
+@pytest.mark.parametrize("save", [True, False])
+def test_main_two_pdfs_returns_one_extraction_each(fake_pipeline, capsys, save):
+    client, make_doc, out_dir = fake_pipeline
+    v0, v1 = make_doc("v0.pdf", "alpha"), make_doc("v1.pdf", "beta")
+
+    first, second = extractor.main(v0, v1, backend="hf", max_chunks=1, save=save)
+
+    assert len(client.calls) == 2  # one chunk of each document
+    assert first.pdf == v0 and second.pdf == v1
+    assert first.kdes == {"Alpha": {"name": "Alpha", "requirements": ["Secure Alpha."]}}
+    assert second.kdes == {"Beta": {"name": "Beta", "requirements": ["Secure Beta."]}}
+    out = capsys.readouterr().out
+    assert f"=== {v0} ===" in out and f"=== {v1} ===" in out
+    if save:
+        assert first.yaml_path == out_dir / "v0-zero-shot-1chunk-kdes.yaml"
+        assert second.yaml_path == out_dir / "v1-zero-shot-1chunk-kdes.yaml"
+        assert "Secure Beta." in second.yaml_path.read_text(encoding="utf-8")
+        assert (out_dir / "v0-zero-shot-1chunk-llm-outputs.txt").is_file()
+    else:
+        assert first.yaml_path is None and second.yaml_path is None
+        assert not out_dir.exists()
+
+
+def test_cli_single_pdf_prints_json(fake_pipeline, monkeypatch, capsys):
+    client, make_doc, out_dir = fake_pipeline
+    doc = make_doc("doc.pdf", "alpha")
+    monkeypatch.setattr(sys, "argv", ["extractor.py", str(doc), "--backend", "hf",
+                                      "--max-chunks", "1"])
+
+    extractor.cli()
 
     assert len(client.calls) == 1
     assert "[Page 1]" in client.calls[0]["messages"][0]["content"]
     assert json.loads(capsys.readouterr().out) == {
-        "Setting": {"name": "Setting", "requirements": ["Configure it securely."]}
+        "Alpha": {"name": "Alpha", "requirements": ["Secure Alpha."]}
     }
-    if save:
-        kdes = out_dir / "doc-zero-shot-1chunk-kdes.yaml"
-        assert "Configure it securely." in kdes.read_text(encoding="utf-8")
-        assert (out_dir / "doc-zero-shot-1chunk-llm-outputs.txt").is_file()
-    else:
-        assert not out_dir.exists()
+    assert not out_dir.exists()  # no --save

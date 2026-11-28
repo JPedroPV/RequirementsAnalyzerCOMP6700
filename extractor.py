@@ -18,6 +18,7 @@ Setup:
 Usage:
     Fill in the CONFIG section below, then run:
     python extractor.py Documents/docker-cis-v1.pdf     # PDF to extract from
+    python extractor.py v0.pdf v1.pdf --save             # two PDFs (e.g. versions to compare)
     python extractor.py                                  # no PDF given: uses PDF_PATH
     python extractor.py my.pdf --prompt one-shot --save  # also write files to OUTPUT_DIR
     python extractor.py my.pdf --prompt chain-of-thought
@@ -55,6 +56,7 @@ Output (printed; with --save also saved to OUTPUT_DIR/<pdf name>-<prompt type>-k
 """
 import argparse, json, math, os, re, time, yaml, sys
 import multiprocessing as mp
+from collections import namedtuple
 from multiprocessing.pool import ThreadPool
 from pathlib import Path
 
@@ -370,10 +372,10 @@ def _extract(chunk, idx, prompt_kwargs, log, depth=0):
 
 
 def extract_elements(job):
-    """job = (chunk index, chunk text, extra prompt-builder arguments for this chunk)."""
-    idx, chunk, prompt_kwargs = job
+    """job = (document index, chunk index, chunk text, extra prompt-builder arguments)."""
+    doc, idx, chunk, prompt_kwargs = job
     log = []
-    return idx, _extract(chunk, idx, prompt_kwargs, log), log
+    return doc, idx, _extract(chunk, idx, prompt_kwargs, log), log
 
 
 # ---------------------------- main side ----------------------------
@@ -422,26 +424,76 @@ def dump_llm_outputs(records, out_path):
     return out_path
 
 
+# The model sometimes repeats the prompt's instructions back as an element or a requirement
+# ("List every element: List all elements in the text", "Docker Build: use only this text").
+# These are the prompt's own phrasings; the CIS documents don't use them. Plain "elements"
+# alone isn't enough: the documents say e.g. "other useful elements that could assist".
+PROMPT_ECHO = re.compile(
+    r"^\s*elements?\s*$"                                    # an element just called "Elements"
+    r"|\b(?:list|provide|copy|extract|identify|return)\b[^.]{0,40}\belements?\b"
+    r"|\b(?:only|from|in) (?:this|the) text\b"
+    r"|^\s*task\s*:"
+    r"|\brequirements? for each\b"
+    r"|\bcopy requirements faithfully\b|\bnever repeat a requirement\b"
+    r"|\bstep by step\b|\bexample (?:text|answer)\b",
+    re.IGNORECASE,
+)
+
+
+def is_prompt_echo(text):
+    """True if `text` repeats the prompt's instructions instead of coming from the document."""
+    return bool(PROMPT_ECHO.search(text))
+
+
 def merge(results):
-    """Same name -> combined, de-duplicated requirements."""
+    """Same name -> combined, de-duplicated requirements.
+
+    Drops prompt echoes (see PROMPT_ECHO): elements whose name repeats the instructions and
+    requirements that do. An element with a real name keeps its place even if all of its
+    requirements were echoes, since the document does have that element.
+    """
     merged = {}
     for el in results:
-        name = el.get("name", "").strip()
-        if not name:
+        name = el.get("name")
+        name = name.strip() if isinstance(name, str) else ""
+        if not name or is_prompt_echo(name):
             continue
+        reqs = el.get("requirements") or []
+        if isinstance(reqs, str):  # without a schema-constrained decoder (hf backend)
+            reqs = [reqs]
+        kept = [r for r in (str(r).strip() for r in reqs if r is not None)
+                if r and not is_prompt_echo(r)]
         entry = merged.setdefault(name.lower(), {"name": name, "requirements": []})
         seen = {r.lower() for r in entry["requirements"]}
-        for req in el.get("requirements", []):
-            req = req.strip()
-            if req and req.lower() not in seen:
+        for req in kept:
+            if req.lower() not in seen:
                 entry["requirements"].append(req)
                 seen.add(req.lower())
     return {v["name"]: v for v in merged.values()}
 
 
+def check_options(n_inputs, prompt_type, backend, max_chunks, example_pdf, example_yaml):
+    """Raises ValueError if main()'s options can't be used together."""
+    if n_inputs > 2:
+        raise ValueError("give at most two input PDFs")
+    if prompt_type not in PROMPT_BUILDERS:
+        raise ValueError(f"unknown prompt type {prompt_type!r}; use one of: "
+                         + ", ".join(PROMPT_BUILDERS))
+    if backend not in ("local", "hf"):
+        raise ValueError(f"unknown backend {backend!r}; use 'local' or 'hf'")
+    if max_chunks is not None and max_chunks < 1:
+        raise ValueError("--max-chunks must be at least 1")
+    if bool(example_pdf) != bool(example_yaml):
+        raise ValueError("--example-pdf and --example-yaml must be given together")
+    if example_pdf and prompt_type != "one-shot":
+        raise ValueError("--example-pdf/--example-yaml can only be used with --prompt one-shot")
+
+
 def parse_args():
     p = argparse.ArgumentParser(description="Extract key data elements from a PDF with Gemma 3.")
-    p.add_argument("pdf", nargs="?", type=Path, help=f"input PDF (default: {PDF_PATH})")
+    p.add_argument("pdfs", nargs="*", type=Path, metavar="PDF",
+                   help="one or two input PDFs, e.g. two versions of a document "
+                        f"(default: {PDF_PATH})")
     p.add_argument("--pdf", dest="pdf_flag", type=Path, metavar="PDF",
                    help="same as the positional PDF argument (kept for older commands)")
     p.add_argument("--prompt", choices=PROMPT_BUILDERS, default=PROMPT_TYPE,
@@ -463,16 +515,15 @@ def parse_args():
                         "(default: only print the result to the console)")
     p.add_argument("--hf-model", default=HF_MODEL,
                    help=f"Hub model id for --backend hf (default: {HF_MODEL})")
-    args = p.parse_args()
-    if args.pdf and args.pdf_flag:
+    args = p.parse_intermixed_args()  # lets options go between the two PDFs
+    if args.pdfs and args.pdf_flag:
         p.error("give the PDF either as an argument or with --pdf, not both")
-    args.pdf = args.pdf or args.pdf_flag or PDF_PATH
-    if bool(args.example_pdf) != bool(args.example_yaml):
-        p.error("--example-pdf and --example-yaml must be given together")
-    if args.max_chunks is not None and args.max_chunks < 1:
-        p.error("--max-chunks must be at least 1")
-    if args.example_pdf and args.prompt != "one-shot":
-        p.error("--example-pdf/--example-yaml can only be used with --prompt one-shot")
+    args.pdfs = [args.pdf_flag] if args.pdf_flag else list(args.pdfs or [])
+    try:
+        check_options(len(args.pdfs), args.prompt, args.backend, args.max_chunks,
+                      args.example_pdf, args.example_yaml)
+    except ValueError as err:
+        p.error(str(err))
     return args
 
 
@@ -504,20 +555,62 @@ def load_tokenizer(backend, hf_model=HF_MODEL):
     return tok.model_path, f"{REPO} ({Path(tok.model_path).name})", n_tokens
 
 
-def main():
-    args = parse_args()
-    pdf_path, prompt_type, backend = args.pdf.expanduser(), args.prompt, args.backend
+Extraction = namedtuple("Extraction", "pdf kdes yaml_path")
+Extraction.__doc__ = """One input file's result: its path, its KDEs ({name: {name, requirements}})
+and the saved KDE YAML's path (None unless main() was called with save=True)."""
+
+
+def save_outputs(pdf_path, prompt_type, max_chunks, kdes, records):
+    """Write the KDE YAML and the LLM log to OUTPUT_DIR. Returns the YAML's path."""
+    name = f"{pdf_path.stem}-{prompt_type}"
+    if max_chunks:  # partial run: don't overwrite a full run's results
+        name += f"-{max_chunks}chunk" + ("s" if max_chunks > 1 else "")
+    stem = Path(OUTPUT_DIR).expanduser() / name
+    yaml_path = stem.with_name(stem.name + "-kdes.yaml")
+    yaml_path.parent.mkdir(parents=True, exist_ok=True)
+    yaml_path.write_text(
+        yaml.safe_dump(kdes, sort_keys=False, allow_unicode=True, width=100),
+        encoding="utf-8",
+    )
+    print(f"Saved to {yaml_path}", file=sys.stderr)
+    log_path = dump_llm_outputs(records, stem.with_name(stem.name + "-llm-outputs.txt"))
+    print(f"LLM log ({len(records)} call(s)) saved to {log_path}", file=sys.stderr)
+    return yaml_path
+
+
+def main(input_file_1=None, input_file_2=None, *, prompt_type=PROMPT_TYPE, backend=BACKEND,
+         save=False, max_chunks=None, example_pdf=None, example_yaml=None, hf_model=HF_MODEL):
+    """Extract the KDEs of one or two PDFs, e.g. two versions of a document to compare.
+
+    With no input file, PDF_PATH is used. The model is loaded once and the chunks of both
+    documents share one worker pool. Each document's KDEs are printed; with save=True they
+    are also written to OUTPUT_DIR, along with the LLM log.
+
+    Returns one Extraction(pdf, kdes, yaml_path) per input file, in order:
+
+        first, second = extractor.main("v0.pdf", "v1.pdf", save=True)
+        comparator.main(first.yaml_path, second.yaml_path, "names.txt", "reqs.txt")
+
+    Exits with an error message (SystemExit) on bad options or unreadable input files.
+    """
+    pdf_paths = [Path(p).expanduser() for p in (input_file_1, input_file_2) if p is not None]
+    pdf_paths = pdf_paths or [PDF_PATH]
+    try:
+        check_options(len(pdf_paths), prompt_type, backend, max_chunks, example_pdf, example_yaml)
+    except ValueError as err:
+        sys.exit(f"Error: {err}")
     # Check before downloading the model/tokenizer, which can take a while.
-    if not pdf_path.is_file() or pdf_path.suffix.lower() != ".pdf":
-        sys.exit(f"Error: PDF not found or not a .pdf file: {pdf_path}")
-    model_ref, llm_name, n_tokens = load_tokenizer(backend, args.hf_model)
+    for pdf_path in pdf_paths:
+        if not pdf_path.is_file() or pdf_path.suffix.lower() != ".pdf":
+            sys.exit(f"Error: PDF not found or not a .pdf file: {pdf_path}")
+    model_ref, llm_name, n_tokens = load_tokenizer(backend, hf_model)
 
     # One-shot with an example PDF: chunk the example the same way as the document and
     # give each example chunk only the part of the example YAML it covers.
     example_kwargs = [{}]  # per example chunk; [{}] = builder defaults
-    if args.example_pdf:
+    if example_pdf:
         try:
-            ex_text, ex_output = load_example(args.example_pdf, args.example_yaml)
+            ex_text, ex_output = load_example(example_pdf, example_yaml)
         except ValueError as err:
             sys.exit(f"Error: {err}")
         ex_chunks = ([ex_text] if n_tokens(ex_text) <= EXAMPLE_CHUNK_TOKENS
@@ -525,7 +618,7 @@ def main():
         ex_answers = assign_example_elements(ex_chunks, ex_output["elements"])
         example_kwargs = [{"example_text": c, "example_output": a}
                           for c, a in zip(ex_chunks, ex_answers)]
-        print(f"One-shot example: {args.example_pdf} -> {args.example_yaml} "
+        print(f"One-shot example: {example_pdf} -> {example_yaml} "
               f"({len(ex_chunks)} chunk(s))", file=sys.stderr)
 
     # Whatever the prompt adds besides the chunk (instructions, example) eats into the
@@ -540,61 +633,65 @@ def main():
     if chunk_tokens < CHUNK_TOKENS:
         print(f"Example is large: chunks reduced to {chunk_tokens:,} tokens.", file=sys.stderr)
 
-    try:
-        text, n_pages = extract_text(pdf_path)
-    except ValueError as err:
-        sys.exit(f"Error: {err}")
-    total = n_tokens(text)
-    print(f"Document: {n_pages} pages, ~{total:,} tokens. Prompt: {prompt_type}. "
-          f"Backend: {backend}", file=sys.stderr)
-
-    chunks = [text] if total <= chunk_tokens else split_text(n_tokens, text, chunk_tokens)
-    if args.max_chunks and len(chunks) > args.max_chunks:
-        print(f"--max-chunks {args.max_chunks}: processing {args.max_chunks} of "
-              f"{len(chunks)} chunks.", file=sys.stderr)
-        chunks = chunks[:args.max_chunks]
-    workers = min(HF_WORKERS if backend == "hf" else WORKERS, len(chunks))
-    print(f"{len(chunks)} chunk(s) across {workers} worker(s).", file=sys.stderr)
+    # Split every document first, so one pool works through all of their chunks together.
+    docs = []  # (pdf path, chunks)
+    for pdf_path in pdf_paths:
+        try:
+            text, n_pages = extract_text(pdf_path)
+        except ValueError as err:
+            sys.exit(f"Error: {err}")
+        total = n_tokens(text)
+        chunks = [text] if total <= chunk_tokens else split_text(n_tokens, text, chunk_tokens)
+        print(f"{pdf_path}: {n_pages} pages, ~{total:,} tokens, {len(chunks)} chunk(s).",
+              file=sys.stderr)
+        if max_chunks and len(chunks) > max_chunks:
+            print(f"  --max-chunks {max_chunks}: processing {max_chunks} of them.",
+                  file=sys.stderr)
+            chunks = chunks[:max_chunks]
+        docs.append((pdf_path, chunks))
 
     # Pair each document chunk with the example chunk at the same relative position, so
     # similar sections of two versions of a document line up.
     n_ex = len(example_kwargs)
-    pick = lambda i: example_kwargs[round(i * (n_ex - 1) / max(len(chunks) - 1, 1))]
-    jobs = [(i, c, pick(i)) for i, c in enumerate(chunks)]
+    jobs = [(d, i, c, example_kwargs[round(i * (n_ex - 1) / max(len(chunks) - 1, 1))])
+            for d, (_, chunks) in enumerate(docs) for i, c in enumerate(chunks)]
+    workers = min(HF_WORKERS if backend == "hf" else WORKERS, len(jobs))
+    print(f"Prompt: {prompt_type}. Backend: {backend}. "
+          f"{len(jobs)} chunk(s) across {workers} worker(s).", file=sys.stderr)
 
     # local: one process per model copy; "spawn" is required since CUDA can't be shared with
     # forked child processes. hf: the work is waiting on HTTP requests, so threads will do.
     pool_cls = ThreadPool if backend == "hf" else mp.get_context("spawn").Pool
     initargs = (model_ref, prompt_type, n_ctx, backend)
-    results, logs = {}, {}
+    results, logs = {}, {}  # keyed by (document index, chunk index)
     with pool_cls(workers, initializer=init_worker, initargs=initargs) as pool:
-        for idx, elements, log in pool.imap_unordered(extract_elements, jobs):
-            results[idx], logs[idx] = elements, log
-            print(f"Finished {len(results)}/{len(chunks)} (chunk {idx + 1})", file=sys.stderr)
+        for d, i, elements, log in pool.imap_unordered(extract_elements, jobs):
+            results[d, i], logs[d, i] = elements, log
+            print(f"Finished {len(results)}/{len(jobs)} ({docs[d][0].name}, chunk {i + 1})",
+                  file=sys.stderr)
 
-    # Merge in document order so element/requirement order is stable run to run.
-    found = [el for i in sorted(results) for el in results[i]]
-    result = merge(found)
+    extractions = []
+    for d, (pdf_path, chunks) in enumerate(docs):
+        # Merge in document order so element/requirement order is stable run to run.
+        kdes = merge([el for i in range(len(chunks)) for el in results[d, i]])
+        records = [{"llm": llm_name, "prompt_type": prompt_type, **call}
+                   for i in range(len(chunks)) for call in logs[d, i]]
+        if len(docs) > 1:
+            print(f"=== {pdf_path} ===")
+        print(json.dumps(kdes, indent=2, ensure_ascii=False))
+        yaml_path = (save_outputs(pdf_path, prompt_type, max_chunks, kdes, records)
+                     if save and OUTPUT_DIR else None)
+        extractions.append(Extraction(pdf_path, kdes, yaml_path))
+    return extractions
 
-    records =[{"llm": llm_name, "prompt_type": prompt_type, **call}
-               for i in sorted(logs) for call in logs[i]]
 
-    print(json.dumps(result, indent=2, ensure_ascii=False))
-    if args.save and OUTPUT_DIR:
-        name = f"{pdf_path.stem}-{prompt_type}"
-        if args.max_chunks:  # partial run: don't overwrite a full run's results
-            name += f"-{args.max_chunks}chunk" + ("s" if args.max_chunks > 1 else "")
-        stem = Path(OUTPUT_DIR).expanduser() / name
-        out_path = stem.with_name(stem.name + "-kdes.yaml")
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(
-            yaml.safe_dump(result, sort_keys=False, allow_unicode=True, width=100),
-            encoding="utf-8",
-        )
-        print(f"Saved to {out_path}", file=sys.stderr)
-        log_path = dump_llm_outputs(records, stem.with_name(stem.name + "-llm-outputs.txt"))
-        print(f"LLM log ({len(records)} call(s)) saved to {log_path}", file=sys.stderr)
+def cli():
+    """Command-line entry point: parses the arguments and runs main()."""
+    args = parse_args()
+    main(*args.pdfs, prompt_type=args.prompt, backend=args.backend, save=args.save,
+         max_chunks=args.max_chunks, example_pdf=args.example_pdf,
+         example_yaml=args.example_yaml, hf_model=args.hf_model)
 
 
 if __name__ == "__main__":
-    main()
+    cli()
