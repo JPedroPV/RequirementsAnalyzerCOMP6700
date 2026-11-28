@@ -1,0 +1,61 @@
+# Tests Task 1 (extractor.py) on its own, separately from the other tasks' tests:
+#   1. Unit tests: only test_extractor.py. No model or API key needed.
+#   2. One chunk of a real PDF through the Hugging Face Inference API, printed to the log.
+#      Needs a repository secret named HF_TOKEN holding a Hugging Face API token from an
+#      account that has accepted the Gemma license (https://huggingface.co/google/gemma-3-1b-it).
+# Runs when the extractor's files change, or by hand from the Actions tab:
+# "Extractor" > "Run workflow" (where you can also pick the PDF and prompt type).
+
+name: Extractor
+
+on:
+  push:
+    branches: [ "main" ]
+    paths: [extractor.py, test_extractor.py, requirements-ci.txt, .github/workflows/extractor.yml]
+  pull_request:
+    branches: [ "main" ]
+    paths: [extractor.py, test_extractor.py, requirements-ci.txt, .github/workflows/extractor.yml]
+  workflow_dispatch:
+    inputs:
+      pdf:
+        description: PDF to extract from
+        default: Documents/docker-cis-v2.pdf
+      prompt:
+        description: Prompt type
+        type: choice
+        options: [zero-shot, one-shot, chain-of-thought]
+        default: zero-shot
+
+permissions:
+  contents: read
+
+jobs:
+  extractor:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - name: Set up Python 3.11
+      uses: actions/setup-python@v5
+      with:
+        python-version: "3.11"
+    - name: Install dependencies
+      # Lightweight set: no torch or llama-cpp-python, which only the local backend needs.
+      run: |
+        python -m pip install --upgrade pip
+        pip install -r requirements-ci.txt
+    - name: Unit tests
+      run: pytest test_extractor.py -v
+    - name: Extract one chunk with Hugging Face
+      env:
+        HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        # Push / pull request runs have no inputs, so fall back to the defaults.
+        PDF: ${{ inputs.pdf || 'Documents/docker-cis-v2.pdf' }}
+        PROMPT: ${{ inputs.prompt || 'zero-shot' }}
+      run: |
+        if [ -z "$HF_TOKEN" ]; then
+          echo "::error::Missing HF_TOKEN. Add it under Settings > Secrets and variables > Actions > New repository secret."
+          exit 1
+        fi
+        # One chunk is enough to check the Hugging Face route works end to end. The
+        # extracted elements are printed in this log; no files are written.
+        python extractor.py --backend hf --pdf "$PDF" --prompt "$PROMPT" --max-chunks 1
